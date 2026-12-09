@@ -22,6 +22,18 @@ any — хотя бы для одного (для пустого состава 
 без изменения вычисления предикатов и обработчика переходов.
 
 Предикат класса — объект принадлежит классу или его подклассу.
+
+Предикат по связанным процессам (задание 3-1-2): process — имя связи у текущего объекта,
+field — state (текущее состояние) или last_action (последнее успешное пользовательское
+действие), operator — «=» или «!=», value — идентификатор состояния или действия,
+aggregate — агрегатор (обязателен даже для одного связанного объекта). Проверка идёт
+отдельно по каждому объекту связи:
+  * связи нет или её список пуст — весь предикат ложен, в том числе с all
+    (это отличается от пустого состава, где all истинно);
+  * процесс связанного объекта не запущен — проверка для него ложна;
+  * процесс запущен, но действий не было — ложна проверка last_action, в том числе
+    для «!=»; состояние проверять можно.
+Отрицание not применяется к итоговому результату.
 """
 
 from __future__ import annotations
@@ -52,6 +64,10 @@ class EvaluationContext(Protocol):
 
     def is_instance_of(self, class_id: str) -> bool:
         """Объект принадлежит классу class_id или его подклассу."""
+
+    def linked_processes(self, name: str) -> list[Any]:
+        """Процессы связанных объектов по связи name (None — процесс не запущен);
+        пустой список, если связи нет или она пуста. Нужен предикатам по процессам."""
 
 
 class ConditionError(Exception):
@@ -242,7 +258,56 @@ class ClassPredicate(Expression):
         return self.id
 
 
-Predicate = ParamPredicate | ClassPredicate
+PROCESS_FIELDS = frozenset({"state", "last_action"})
+PROCESS_OPERATORS = frozenset({"=", "!="})
+
+
+@dataclass(frozen=True)
+class ProcessPredicate(Expression):
+    """Проверка состояния или последнего действия процессов объектов по связи."""
+
+    id: str
+    link: str  # имя связи у текущего объекта (в конфигурации — ключ process)
+    field_name: str  # state | last_action (в конфигурации — ключ field)
+    operator: str  # = | !=
+    value: str
+    aggregate: str
+
+    def __post_init__(self) -> None:
+        where = f"предикат {self.id!r}"
+        if not self.link or not isinstance(self.link, str):
+            raise ConfigurationError(f"{where}: process — непустое имя связи")
+        if self.field_name not in PROCESS_FIELDS:
+            raise ConfigurationError(
+                f"{where}: field должно быть одним из {', '.join(sorted(PROCESS_FIELDS))}, получено {self.field_name!r}"
+            )
+        if self.operator not in PROCESS_OPERATORS:
+            raise ConfigurationError(f"{where}: для процессов допустимы только «=» и «!=», получено {self.operator!r}")
+        if not isinstance(self.value, str) or not self.value:
+            raise ConfigurationError(f"{where}: value — идентификатор состояния или действия")
+        if self.aggregate is None:
+            raise ConfigurationError(f"{where}: aggregate обязателен, даже для одного связанного объекта")
+        get_aggregator(self.aggregate)  # неизвестное имя — понятная ошибка при загрузке
+
+    def eval(self, ctx: EvaluationContext) -> bool:
+        processes = ctx.linked_processes(self.link)
+        if not processes:  # связи нет или она пуста: весь предикат ложен, даже с all
+            return False
+        return get_aggregator(self.aggregate)(self._check(p) for p in processes)
+
+    def _check(self, process: Any) -> bool:
+        if process is None:  # процесс над связанным объектом не запущен
+            return False
+        actual = process.state if self.field_name == "state" else process.last_action
+        if actual is None:  # действий ещё не было: ложно и для «=», и для «!=»
+            return False
+        return _COMPARE[self.operator](actual, self.value)
+
+    def __str__(self) -> str:
+        return self.id
+
+
+Predicate = ParamPredicate | ClassPredicate | ProcessPredicate
 
 
 # ---------------------------------------------------------------------------
@@ -254,11 +319,17 @@ def parse_predicate(data: Mapping[str, Any]) -> Predicate:
     pid = data.get("id")
     if not pid:
         raise ConfigurationError(f"у предиката нет id: {dict(data)}")
-    has_param, has_class = "parameter" in data, "class" in data
-    if has_param == has_class:
-        raise ConfigurationError(f"предикат {pid!r}: нужно ровно одно из parameter / class")
-    if has_class:
+    kinds = [k for k in ("parameter", "class", "process") if k in data]
+    if len(kinds) != 1:
+        raise ConfigurationError(f"предикат {pid!r}: нужно ровно одно из parameter / class / process")
+    if kinds[0] == "class":
         return ClassPredicate(pid, data["class"])
+    if kinds[0] == "process":
+        for key in ("field", "operator", "value"):
+            if key not in data:
+                raise ConfigurationError(f"предикат {pid!r}: у предиката по процессу нет {key}")
+        return ProcessPredicate(pid, data["process"], str(data["field"]), str(data["operator"]),
+                                data["value"], data.get("aggregate"))
     if "operator" not in data:
         raise ConfigurationError(f"предикат {pid!r}: нет operator")
     return ParamPredicate(pid, data["parameter"], str(data["operator"]), data.get("value"), data.get("aggregate"))
