@@ -1,0 +1,56 @@
+# links: имя связи -> список идентификаторов объектов. Связи направленные: ссылка заказа на фирму
+# обратной не создаёт, поэтому у фирмы связь orders задана отдельно.
+objects:
+  # --- основной пример: заказ order-1 и его заказчик company-1 -----------------------
+  - id: order-1
+    class: order
+    values: {designation: ЗК-001, amount: 5000}
+    links: {customer: [company-1]}
+  - id: company-1
+    class: company
+    values: {name: Заказчик № 1}
+    links: {orders: [order-1]}
+
+  # --- сумма вне диапазона 1..100000 при проверенном заказчике --------------------------
+  - id: order-big
+    class: order
+    values: {designation: ЗК-002, amount: 200000}
+    links: {customer: [company-1]}
+
+  # --- заказчик не запустил процесс у получателя: order-2 не стартует в тесте ------------
+  - id: order-2
+    class: order
+    values: {designation: ЗК-003, amount: 700}
+    links: {customer: [company-2]}
+  - id: company-2
+    class: company
+    values: {name: Заказчик № 2}
+    links: {orders: [order-2]}
+
+  # --- у фирмы нет связи orders, и у фирмы пустая связь orders --------------------------
+  - id: company-lonely
+    class: company
+    values: {name: Фирма без заказов}
+  - id: company-empty
+    class: company
+    values: {name: Фирма с пустой связью}
+    links: {orders: []}
+
+  # --- один отправитель, два получателя: order-3 запущен, order-4 нет ---------------------
+  - id: company-5
+    class: company
+    values: {name: Заказчик № 5}
+    links: {orders: [order-3, order-4]}
+  - id: order-3
+    class: order
+    values: {designation: ЗК-004, amount: 100}
+    links: {customer: [company-5]}
+  - id: order-4
+    class: order
+    values: {designation: ЗК-005, amount: 100}
+    links: {customer: [company-5]}
+
+  # --- у заказа нет связи customer: условие по процессу заказчика ложно ------------------
+  - id: order-nolink
+    class: order
+    values: {designation: ЗК-006, amount: 100}

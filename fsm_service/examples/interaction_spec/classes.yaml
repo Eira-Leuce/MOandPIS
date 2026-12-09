@@ -1,0 +1,20 @@
+# Пример из раздела 3 задания 3-1-2: заказ и проверка заказчика.
+# Связи объектов (customer, orders) в классах НЕ объявляются: они задаются у объектов (блок links).
+classes:
+  - id: order
+    title: Заказ
+    parameters:
+      - id: designation
+        title: Обозначение
+        type: string
+      - id: amount
+        title: Сумма заказа
+        type: integer
+        min: 1
+        max: 100000
+  - id: company
+    title: Фирма-заказчик
+    parameters:
+      - id: name
+        title: Название
+        type: string

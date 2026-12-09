@@ -1,0 +1,27 @@
+# 3.1.2: процесс проверки заказчика (вариант 3, заказ на поставку). Ведёт проверяющий (verifier).
+# Повторная проверка (revise) возвращается в checking и отправляет событие customer_changed
+# всем заказам фирмы (связь orders у фирмы).
+process: customer_check
+title: Проверка заказчика
+class: company
+create_roles: [verifier]
+
+actions:
+  - {id: approve, title: Одобрить}
+  - {id: revise,  title: Назначить повторную проверку}
+  - {id: comment, title: Оставить комментарий}
+
+states:
+  - {id: checking, title: Проверка заказчика, initial: true, roles: [verifier]}
+  - {id: verified, title: Заказчик проверен,                 roles: [verifier]}
+
+transitions:
+  - {from: checking, action: approve, to: verified}
+  # Комментарий состояние не меняет, но заменяет «последнее действие»: после него условие
+  # customer_approved (last_action = approve) у заказа ложно, хотя заказчик остаётся в verified.
+  - {from: verified, action: comment, to: verified}
+  - from: verified
+    action: revise
+    to: checking
+    emit:
+      - {event: customer_changed, to: orders}

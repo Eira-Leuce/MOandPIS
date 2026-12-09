@@ -1,0 +1,25 @@
+# Шаблон заказчика: ведёт проверяющий. Повторная проверка (revise) отправляет событие всем заказам фирмы.
+process: customer_check
+title: Проверка заказчика
+class: company
+create_roles: [verifier]
+
+actions:
+  - {id: approve, title: Одобрить}
+  - {id: revise,  title: Назначить повторную проверку}
+  - {id: comment, title: Оставить комментарий}
+
+states:
+  - {id: checking, title: Проверка заказчика, initial: true, roles: [verifier]}
+  - {id: verified, title: Заказчик проверен,                 roles: [verifier]}
+
+transitions:
+  - {from: checking, action: approve, to: verified}
+  # Комментарий состояние не меняет, но становится «последним действием»: условие
+  # last_action = approve у заказа после него ложно, хотя заказчик по-прежнему в verified.
+  - {from: verified, action: comment, to: verified}
+  - from: verified
+    action: revise
+    to: checking
+    emit:
+      - {event: customer_changed, to: orders}     # to — имя связи у объекта-источника (у фирмы)

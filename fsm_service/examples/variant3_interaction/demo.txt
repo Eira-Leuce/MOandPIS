@@ -1,0 +1,58 @@
+## 1. Два процесса: заказ ord-1 и проверка его заказчика company-romashka
+# Объекты и связи описаны в objects.yaml: у заказа связь customer → company-romashka,
+# у фирмы связь orders → ord-1. Связи направленные, поэтому заданы явно в обе стороны.
+status ord-1
+start smirnova ord-1
+start sidorova company-romashka
+
+## 2. Заказ доходит до решения директора
+act smirnova ord-1 complete
+act smirnova ord-1 approve
+act kozlov ord-1 approve
+act popova ord-1 approve
+act volkov ord-1 approve
+
+## 3. Согласование через условие: заказчик ещё в checking
+# execute разрешён только при customer_verified И customer_approved.
+act morozov ord-1 execute
+status ord-1
+
+## 4. Проверяющий одобряет заказчика, но потом оставляет комментарий
+# Состояние verified есть, а последнее действие — уже не approve: условие по last_action ложно.
+act sidorova company-romashka approve
+act sidorova company-romashka comment
+act morozov ord-1 execute
+
+## 5. Событие: повторная проверка заказчика возвращает заказ
+# revise отправляет customer_changed всем заказам фирмы. У ord-1 в состоянии decision есть
+# переход по событию, и source: customer пропускает отправителя — заказ возвращается без команды менеджера.
+act sidorova company-romashka revise
+status ord-1
+
+## 6. Заказ снова проходит этапы, заказчик одобрен, переход в производство
+act smirnova ord-1 approve
+act kozlov ord-1 approve
+act popova ord-1 approve
+act volkov ord-1 approve
+act sidorova company-romashka approve
+act morozov ord-1 execute
+act lebedev ord-1 complete
+
+## 7. Отказ доставки: источник не откатывается
+# Заказ уже выполнен (done), но проверку заказчика назначили снова: revise проходит,
+# а доставка события завершённому процессу отклоняется. Состояние company-romashka остаётся checking.
+act sidorova company-romashka revise
+status company-romashka
+
+## 8. Получатель без процесса и фирма без связи
+# У company-zvezda заказ ord-long-delivery не запущен: источник выполняется, доставка отклоняется.
+start sidorova company-zvezda
+act sidorova company-zvezda approve
+act sidorova company-zvezda revise
+# У company-lonely нет связи orders: событие некому отправить — сам revise отклоняется, события нет.
+start sidorova company-lonely
+act sidorova company-lonely approve
+act sidorova company-lonely revise
+
+## 9. Журнал: команды и события — отдельные записи
+log

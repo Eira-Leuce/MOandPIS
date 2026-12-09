@@ -1,0 +1,48 @@
+# Шаблон заказа: ведёт менеджер; переход вперёд зависит от процесса заказчика (условие по связи),
+# а смена заказчика возвращает заказ назад событием (переход по событию).
+process: order_preparation
+title: Подготовка заказа
+class: order
+create_roles: [manager]
+
+actions:
+  - {id: submit,  title: Передать на подтверждение}
+  - {id: confirm, title: Подтвердить}
+
+predicates:
+  - {id: amount_valid, parameter: amount, operator: in_range}      # 1..100000 из описания класса
+  - id: customer_verified              # процесс заказчика (связь customer) находится в verified
+    process: customer
+    field: state
+    operator: '='
+    value: verified
+    aggregate: all
+  - id: customer_approved              # последнее успешное действие заказчика — approve
+    process: customer
+    field: last_action
+    operator: '='
+    value: approve
+    aggregate: all
+
+states:
+  - {id: preparing, title: Подготовка,            initial: true, roles: [manager]}
+  - {id: ready,     title: Готов к подтверждению, roles: [manager]}
+  - {id: confirmed, title: Подтверждён,           final: true}
+
+transitions:
+  - from: preparing
+    action: submit
+    to: ready
+    condition:
+      - [amount_valid, customer_verified, customer_approved]
+  - from: ready
+    action: confirm
+    to: confirmed
+    condition:
+      - [amount_valid, customer_verified, customer_approved]       # те же условия
+  # Реакция на событие: без команды менеджера заказ возвращается в подготовку.
+  # source — связь ПОЛУЧАТЕЛЯ (у заказа это customer): отправитель должен в ней значиться.
+  - from: ready
+    on_event: customer_changed
+    source: customer
+    to: preparing

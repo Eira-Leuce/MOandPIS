@@ -1,0 +1,12 @@
+roles:
+  - id: manager
+    title: Менеджер, ведёт заказ
+  - id: verifier
+    title: Проверяющий, ведёт процесс заказчика
+users:
+  - id: smirnova
+    name: Смирнова А. В.
+    roles: [manager]
+  - id: kozlov
+    name: Козлов Д. С.
+    roles: [verifier]

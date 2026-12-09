@@ -1,0 +1,140 @@
+# Вариант 3 + взаимодействие процессов (3.1.2) — «Управление заказом на поставку стандартной продукции» (рис. 3 задания).
+# Состояния и переходы — по диаграмме; роли и условия разработаны бригадой
+# и согласованы с преподавателем.
+process: supply_order_management
+title: Управление заказом на поставку стандартной продукции
+class: standard_order             # точный класс объекта; шаблоны не наследуются
+create_roles: [sales_manager]     # кто может запускать процесс
+
+actions:
+  - {id: complete,           title: Завершено}
+  - {id: approve,            title: Согласовано}
+  - {id: correct,            title: Коррекция}
+  - {id: postpone,           title: Отложить}
+  - {id: resume,             title: Продолжить рассмотрение}
+  - {id: return_to_approval, title: Вернуть на согласование}
+  - {id: execute,            title: Выполнять}
+  - {id: defer_decision,     title: Отложить рассмотрение}
+  - {id: defer_execution,    title: Отложить выполнение}
+  - {id: reconsider,         title: Рассмотреть повторно}
+
+predicates:
+  - {id: has_customer,      parameter: customer,           operator: filled}
+  - {id: has_items,         parameter: items,              operator: filled}     # состав не пуст
+  - {id: items_count_ok,    parameter: items,              operator: in_range}   # 1..20 позиций
+  - id: items_quantity_ok                                   # у каждой позиции количество в диапазоне её класса
+    parameter: items.quantity
+    aggregate: all
+    operator: in_range
+  - id: items_priced                                        # у каждой позиции назначена цена
+    parameter: items.unit_price
+    aggregate: all
+    operator: filled
+  - {id: delivery_in_range, parameter: delivery_days,      operator: in_range}   # у стандартного — 1..60
+  - {id: full_prepayment,   parameter: prepayment_percent, operator: "=", value: 100}
+  - {id: has_payment_terms, parameter: payment_days,       operator: filled}
+  - {id: urgent,            parameter: priority,           operator: "=", value: urgent}
+
+  # 3.1.2: условия по процессу заказчика (связь customer у заказа, объекты связи проверяются по очереди).
+  - id: customer_verified            # процесс заказчика находится в состоянии verified
+    process: customer
+    field: state
+    operator: "="
+    value: verified
+    aggregate: all
+  - id: customer_approved            # его последнее успешное действие — approve
+    process: customer
+    field: last_action
+    operator: "="
+    value: approve
+    aggregate: all
+
+states:
+  - {id: registration,        title: Регистрация,                   initial: true, roles: [sales_manager]}
+  - {id: composition,         title: Согласование состава,          roles: [sales_manager]}
+  - {id: price,               title: Согласование цены,             roles: [economist]}
+  - {id: delivery,            title: Согласование графика поставки, roles: [logistics]}
+  - {id: payment,             title: Согласование графика оплаты,   roles: [finance]}
+  - {id: review_postponed,    title: Отложенное рассмотрение,       roles: [sales_manager]}
+  - {id: decision,            title: Решение о выполнении,          roles: [commercial_director]}
+  - {id: execution_postponed, title: Отложенное выполнение,         roles: [commercial_director]}
+  - {id: execution,           title: Выполнение,                    roles: [production]}
+  - {id: done,                title: Выполнено,                     final: true}
+
+# Условие — список групп «И»; между группами — «ИЛИ»; not отрицает один предикат.
+transitions:
+  # Регистрация: заказчик указан И есть позиции (условие с «И»)
+  - from: registration
+    action: complete
+    to: composition
+    condition:
+      - [has_customer, has_items]
+
+  # Состав: число позиций в диапазоне И у каждой позиции количество в диапазоне (путь + all)
+  - from: composition
+    action: approve
+    to: price
+    condition:
+      - [items_count_ok, items_quantity_ok]
+  - {from: composition, action: postpone, to: review_postponed}
+
+  # Цена: у каждой позиции назначена цена (путь + all)
+  - from: price
+    action: approve
+    to: delivery
+    condition:
+      - [items_priced]
+  - {from: price, action: correct,  to: composition}
+  - {from: price, action: postpone, to: review_postponed}
+
+  # График поставки: срок в диапазоне класса (у стандартного заказа переопределён: ≤ 60 дней)
+  - from: delivery
+    action: approve
+    to: payment
+    condition:
+      - [delivery_in_range]
+  - {from: delivery, action: correct,  to: composition}
+  - {from: delivery, action: postpone, to: review_postponed}
+
+  # График оплаты: 100 % предоплата ИЛИ (отсрочка задана И заказ не срочный)  — «ИЛИ», «И», not
+  - from: payment
+    action: approve
+    to: decision
+    condition:
+      - [full_prepayment]
+      - [has_payment_terms, not urgent]
+  - {from: payment, action: correct,  to: composition}
+  - {from: payment, action: postpone, to: review_postponed}
+
+  - {from: review_postponed, action: resume, to: composition}
+
+  # 3.1.2: передать в производство можно только при проверенном и одобренном заказчике
+  - from: decision
+    action: execute
+    to: execution
+    condition:
+      - [customer_verified, customer_approved]
+  - {from: decision, action: return_to_approval, to: composition}
+  # Срочный заказ откладывать нельзя (отрицание)
+  - from: decision
+    action: defer_decision
+    to: execution_postponed
+    condition:
+      - [not urgent]
+
+  - from: execution
+    action: defer_execution
+    to: execution_postponed
+    condition:
+      - [not urgent]
+  - {from: execution, action: complete, to: done}
+
+  - {from: execution_postponed, action: reconsider, to: decision}
+
+  # 3.1.2: реакция на событие. Если проверка заказчика назначена заново (его процесс отправил
+  # customer_changed), заказ на решении директора автоматически возвращается на согласование состава.
+  # source: customer — связь получателя (у заказа), в которой должен значиться отправитель.
+  - from: decision
+    on_event: customer_changed
+    source: customer
+    to: composition
