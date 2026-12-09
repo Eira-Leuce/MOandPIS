@@ -8,7 +8,9 @@ import pytest
 
 from fsm_service import Action, CommandError, JsonLinesLog, MemoryLog, ProcessService, Start, parse_command
 
-FIELDS = {"time", "command", "user", "object", "state_before", "state_after", "result", "reason"}
+# 3.1.2: к записи команды добавились сквозной номер id и kind (command | event): по ним записи
+# об обработке событий связываются с породившей их командой (caused_by).
+FIELDS = {"id", "kind", "time", "command", "user", "object", "state_before", "state_after", "result", "reason"}
 
 
 def test_parse_commands():

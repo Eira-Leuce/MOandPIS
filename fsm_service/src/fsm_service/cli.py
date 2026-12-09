@@ -197,6 +197,20 @@ class Console:
                 note = f"состояние не изменилось: {current}" + (f" ({title})" if title else "")
             self.print(" " * 13 + self.s(note, "gray"))
 
+    def event(self, entry: dict) -> None:
+        """Запись об обработке события (3-1-2): отдельная строка с отступом под командой."""
+        mark, word, color = RESULT_LOOK.get(entry["result"], ("?", entry["result"], "yellow"))
+        head = self.s(f"    ↳ событие #{entry['id']}", "magenta") + self.s(f" (от #{entry['caused_by']})", "gray")
+        route = f"{entry['event']}: {entry['source']} → {entry['target']}"
+        if entry["result"] == "accepted":
+            self.print(f"{head} {self.s(mark + ' ' + word, color, 'bold')} {route}  "
+                       + self.s(f"{entry['state_before']} → {entry['state_after']}", "bold"))
+        else:
+            self.print(f"{head} {self.s(mark + ' ' + word, color, 'bold')} {route}")
+            self.print(" " * 8 + entry["reason"])
+            if entry["state_before"] is not None:
+                self.print(" " * 8 + self.s(f"получатель не изменился: {entry['state_before']}", "gray"))
+
     def table(self, header: list[str], rows: list[list[str]], colors: list[str | None] | None = None) -> None:
         widths = [max(len(str(x)) for x in col) for col in zip(header, *rows)] if rows else [len(h) for h in header]
         fmt = lambda cells: ("  " + "  ".join(str(c).ljust(w) for c, w in zip(cells, widths))).rstrip()
@@ -254,6 +268,8 @@ class Console:
         for name, shown, bounds, title in rows:
             self.print(f"    {name.ljust(widths[0])} = {shown.ljust(widths[1])}  "
                        + self.s(f"{bounds.ljust(widths[2])}  {title}", "gray"))
+        for link, targets in obj.links.items():
+            self.print(self.s(f"    связь {link} → ", "gray") + (", ".join(targets) or "— пусто"))
         proc = self.engine.process(obj.id)
         if proc is None:
             self.print(self.s("  процесс не запущен", "italic"))
@@ -261,6 +277,7 @@ class Console:
         state = proc.template.state(proc.state)
         tail = " — конечное" if state.final else ""
         self.print("  состояние: " + self.s(f"{state.name} ({state.title}){tail}", "bold", "magenta"))
+        self.print(self.s(f"  последнее действие: {proc.last_action or '— не было'}", "gray"))
         if self.engine.directory is not None:
             for u in self.engine.directory.users:
                 actions = proc.available_events(u.id)
@@ -274,22 +291,34 @@ class Console:
             return
         rows, colors = [], []
         for i, e in enumerate(entries, 1):
+            if e.get("kind") == "event":  # обработка события: источник → получатель
+                rows.append([str(e["id"]), e["source"] or "—", e["target"] or "—", f"событие {e['event'] or '—'}",
+                             e["result"], f"{e['state_before'] or '—'} → {e['state_after'] or '—'}",
+                             f"от #{e['caused_by']}" + (f"; {e['reason']}" if e["reason"] else "")])
+                colors.append(RESULT_LOOK.get(e["result"], (None, None, None))[2])
+                continue
             cmd = e["command"] if isinstance(e["command"], dict) else {}
             what = cmd.get("action") or cmd.get("type") or str(e["command"])
-            rows.append([str(i), e["user"] or "—", e["object"] or "—", what, e["result"],
-                         f"{e['state_before'] or '—'} → {e['state_after'] or '—'}", e["reason"] or ""])
+            rows.append([str(e["id"]) if "id" in e else str(i), e["user"] or "—", e["object"] or "—", what,
+                         e["result"], f"{e['state_before'] or '—'} → {e['state_after'] or '—'}", e["reason"] or ""])
             colors.append(RESULT_LOOK.get(e["result"], (None, None, None))[2])
         self.table(["№", "кто", "объект", "команда", "результат", "состояние", "причина"], rows, colors)
 
     def summary(self, entries: list[dict], log_name: str) -> None:
-        count = {k: sum(e["result"] == k for e in entries) for k in RESULT_LOOK}
+        commands = [e for e in entries if e.get("kind", "command") == "command"]
+        events = [e for e in entries if e.get("kind") == "event"]
+        count = {k: sum(e["result"] == k for e in commands) for k in RESULT_LOOK}
         self.print()
         self.print(self.s("═" * self.width, "cyan"))
-        self.print(f"  Команд: {len(entries)}; "
-                   + self.s(f"принято: {count['accepted']}", "green") + ", "
-                   + self.s(f"отказов: {count['rejected']}", "red") + ", "
-                   + self.s(f"ошибок: {count['error']}", "yellow") + ". "
-                   + f"Журнал: {log_name}")
+        line = (f"  Команд: {len(commands)}; "
+                + self.s(f"принято: {count['accepted']}", "green") + ", "
+                + self.s(f"отказов: {count['rejected']}", "red") + ", "
+                + self.s(f"ошибок: {count['error']}", "yellow") + ". ")
+        if events:  # события появляются только в процессах со связями (3-1-2)
+            ev = {k: sum(e["result"] == k for e in events) for k in RESULT_LOOK}
+            line += (f"Событий: {len(events)} (принято: {ev['accepted']}, отказов: {ev['rejected']}, "
+                     f"ошибок: {ev['error']}). ")
+        self.print(line + f"Журнал: {log_name}")
         self.print(self.s("═" * self.width, "cyan"))
 
 
@@ -302,7 +331,7 @@ def run(engine: ProcessEngine, source: TextIO, out: TextIO, log: JsonLinesLog, e
         console: Console | None = None) -> int:
     con = console or Console(engine, out, color=False)
     memory = MemoryLog()
-    service = ProcessService(engine, TeeLog(log, memory))
+    service = ProcessService(engine, TeeLog(log, memory), last_id=log.last_id)
     interactive = source is sys.stdin and sys.stdin.isatty()
     while True:
         if interactive:
@@ -329,6 +358,8 @@ def run(engine: ProcessEngine, source: TextIO, out: TextIO, log: JsonLinesLog, e
         message = to_message(line)
         if message is not None:
             con.result(service.send(message))
+            for event_entry in service.last_events:  # события, доставленные после этой команды
+                con.event(event_entry)
         elif words[0] == "log":
             con.log(memory.entries, as_json=len(words) > 1 and words[1] == "json")
         elif words[0] == "objects":
@@ -373,7 +404,11 @@ def main(argv: list[str] | None = None) -> int:
     console = Console(engine, sys.stdout, color=color, delay=delay, step=args.step,
                       typing=bool(args.script) and (delay > 0 or args.step))
     console.banner()
-    log = JsonLinesLog(open(args.log, "a" if args.append else "w", encoding="utf-8"))
+    try:
+        log = JsonLinesLog.open(args.log, append=args.append)
+    except (OSError, ValueError) as exc:
+        print(f"ошибка журнала: {exc}", file=sys.stderr)
+        return 2
     try:
         if args.script:
             with open(args.script, encoding="utf-8") as src:

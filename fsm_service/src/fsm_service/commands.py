@@ -10,10 +10,19 @@ ProcessEngine и в одной точке пишет результат кажд
 строка JSON), MemoryLog хранит записи в памяти для тестов. Журнал передаётся
 сервису через конструктор (внедрение зависимости).
 
-Запись журнала:
-    {"time": ..., "command": {...}, "user": ..., "object": ...,
+Запись журнала команды:
+    {"id": 1, "kind": "command", "time": ..., "command": {...}, "user": ..., "object": ...,
      "state_before": ..., "state_after": ..., "result": "accepted|rejected|error",
      "reason": ...}
+
+Запись журнала об обработке события (задание 3-1-2) — отдельная от команды, по одной на
+каждую попытку доставки, включая отказ и ошибку:
+    {"id": 2, "kind": "event", "caused_by": 1, "time": ..., "event": "customer_changed",
+     "source": "company-1", "target": "order-1", "state_before": ..., "state_after": ...,
+     "result": "accepted|rejected|error", "reason": ...}
+id — сквозной номер записи; caused_by — id записи команды или события, породившей это
+событие, поэтому по журналу видна вся цепочка. Успех источника и отказ получателя — две
+разные записи.
 """
 
 from __future__ import annotations
@@ -25,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
-from .engine import CommandResult, ProcessEngine
+from .engine import CommandResult, EventResult, ProcessEngine
 from .service import ERROR
 
 
@@ -70,7 +79,7 @@ def parse_command(message: Any) -> Command:
     if not isinstance(message, dict):
         raise CommandError("сообщение должно быть JSON-объектом")
     kind = message.get("type")
-    if kind not in _FIELDS:
+    if not isinstance(kind, str) or kind not in _FIELDS:
         raise CommandError(f"неизвестный тип команды {kind!r} (есть: start, action)")
     missing = [f for f in _FIELDS[kind] if not isinstance(message.get(f), str) or not message.get(f)]
     if missing:
@@ -103,10 +112,35 @@ class JsonLinesLog:
 
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
+        self.last_id = 0
 
     @classmethod
-    def open(cls, path: str | Path) -> "JsonLinesLog":
-        return cls(open(path, "a", encoding="utf-8"))
+    def open(cls, path: str | Path, *, append: bool = True) -> "JsonLinesLog":
+        stream = open(path, "a+" if append else "w", encoding="utf-8")
+        log = cls(stream)
+        if not append:
+            return log
+        try:
+            stream.seek(0)
+            last_line = ""
+            for line in stream:
+                last_line = line
+                if not line.strip():
+                    continue
+                entry = json.loads(line)
+                if not isinstance(entry, dict):
+                    raise ValueError("запись журнала должна быть JSON-объектом")
+                if "id" in entry:
+                    entry_id = entry["id"]
+                    if type(entry_id) is not int or entry_id < 1:
+                        raise ValueError("id записи журнала должен быть положительным целым")
+                    log.last_id = max(log.last_id, entry_id)
+            if last_line and not last_line.endswith("\n"):
+                stream.write("\n")
+        except (OSError, ValueError):
+            stream.close()
+            raise
+        return log
 
     def write(self, entry: dict[str, Any]) -> None:
         self.stream.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
@@ -130,15 +164,28 @@ class TeeLog:
 # --- сервис -------------------------------------------------------------------------------
 
 
-class ProcessService:
-    """Принимает сообщения, исполняет команды и журналирует каждую."""
+MAX_EVENT_DEPTH = 1000  # предел длины причинной цепочки, независимо от числа получателей
 
-    def __init__(self, engine: ProcessEngine, audit: AuditLog) -> None:
+
+class ProcessService:
+    """Принимает сообщения, исполняет команды и журналирует каждую.
+
+    После каждой команды, порождённой ею очереди событий доставляются до конца, до следующей
+    команды. Записи журнала об этих доставках — в last_events."""
+
+    def __init__(self, engine: ProcessEngine, audit: AuditLog, *, last_id: int = 0) -> None:
         self.engine = engine
         self.audit = audit
+        self.last_events: list[dict[str, Any]] = []  # записи об обработке событий после последней команды
+        self._last_id = last_id
+
+    def _new_id(self) -> int:
+        self._last_id += 1
+        return self._last_id
 
     def send(self, message: Any) -> dict[str, Any]:
-        """Обработать сообщение и вернуть запись журнала (она же — ответ вызывающему)."""
+        """Обработать сообщение и вернуть запись журнала команды (она же — ответ вызывающему)."""
+        command_id = self._new_id()
         try:
             command = parse_command(message)
         except CommandError as exc:
@@ -149,10 +196,50 @@ class ProcessService:
             except Exception as exc:  # непредвиденная ошибка — тоже в журнал
                 result = CommandResult(ERROR, *_who(message), None, None, f"внутренняя ошибка: {exc}")
         entry = {
+            "id": command_id,
+            "kind": "command",
             "time": datetime.now().isoformat(timespec="seconds"),
             "command": _as_logged(message),
             "user": result.user,
             "object": result.object,
+            "state_before": result.state_before,
+            "state_after": result.state_after,
+            "result": result.status,
+            "reason": result.reason,
+        }
+        self.audit.write(entry)
+        self.engine.tag_new_events(command_id)
+        self.last_events = self._deliver_events()
+        return entry
+
+    def _deliver_events(self) -> list[dict[str, Any]]:
+        """Доставить очередь событий в порядке создания; каждая попытка — своя запись журнала."""
+        entries: list[dict[str, Any]] = []
+        while (event := self.engine.next_event()) is not None:
+            event_id = self._new_id()
+            if event.depth > MAX_EVENT_DEPTH:
+                receiver = self.engine.process(event.target)
+                state = receiver.state if receiver is not None else None
+                result = EventResult(ERROR, event.event, event.source, event.target, state, state,
+                                     f"превышен предел глубины цепочки событий ({MAX_EVENT_DEPTH})")
+            else:
+                try:
+                    result = self.engine.deliver(event, event_id)
+                except Exception as exc:
+                    result = EventResult(ERROR, event.event, event.source, event.target, None, None,
+                                         f"внутренняя ошибка: {exc}")
+            entries.append(self._write_event(event_id, event.caused_by, result))
+        return entries
+
+    def _write_event(self, event_id: int, caused_by: int | None, result: EventResult) -> dict[str, Any]:
+        entry = {
+            "id": event_id,
+            "kind": "event",
+            "caused_by": caused_by,
+            "time": datetime.now().isoformat(timespec="seconds"),
+            "event": result.event or None,
+            "source": result.source or None,
+            "target": result.target or None,
             "state_before": result.state_before,
             "state_after": result.state_after,
             "result": result.status,
