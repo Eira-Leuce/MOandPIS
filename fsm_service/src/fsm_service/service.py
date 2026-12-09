@@ -22,6 +22,16 @@
   5. выполняется хэндлер (если зарегистрирован); исключение → ошибка;
   6. экземпляр переходит в целевое состояние (событие без переходов, но с
      хэндлером — внутреннее, состояние прежнее); результат команды пишет в журнал ProcessService.
+
+Взаимодействие процессов (задание 3-1-2):
+  * last_action — идентификатор последнего успешного ПОЛЬЗОВАТЕЛЬСКОГО действия; после запуска
+    не задан; отказ, ошибка и обработка события его не меняют;
+  * переход может отправлять события (emit: имя события и имя связи с получателями). Если
+    связь отсутствует или пуста, переход отклоняется до выполнения: состояние не меняется,
+    событий нет. Сами события в очередь ставит ProcessEngine после успешного перехода;
+  * переход по событию (on_event + source) в шаблоне получателя: исходное состояние, имя
+    события, имя связи с допустимыми отправителями, целевое состояние, необязательное условие.
+    Он выполняется не от имени пользователя (роли не проверяются), last_action не меняет.
 """
 
 from __future__ import annotations
@@ -58,13 +68,27 @@ class State:
 
 
 @dataclass(frozen=True)
-class Transition:
-    source: str
+class Emit:
+    """Отправка события успешным переходом: имя события и имя связи с получателями."""
+
     event: str
+    to: str  # имя связи у объекта-источника
+
+
+ACTION, EVENT = "action", "event"
+
+
+@dataclass(frozen=True)
+class Transition:
+    source: str  # исходное СОСТОЯНИЕ
+    event: str  # имя действия (trigger = action) или имя принимаемого события (trigger = event)
     target: str
     guard: Guard | None = None  # условие-функция (из кода)
     name: str | None = None  # для диагностики: какой переход сработал / конфликтует
     condition: Expression = field(default_factory=Always)  # условие из конфигурации
+    emit: tuple[Emit, ...] = ()  # какие события порождает успешный переход
+    trigger: str = ACTION  # action — команда пользователя; event — событие другого процесса
+    sender_link: str | None = None  # у перехода по событию: связь получателя с допустимыми отправителями
 
     def allows(self, service: "ProcessInstance", message: Message) -> bool:
         if not self.condition.eval(service.context):
@@ -85,6 +109,7 @@ class ProcessResult:
     target: str  # при отказе и ошибке совпадает с source
     reason: str | None = None
     result: Any = None  # то, что вернул хэндлер
+    emitted: tuple[tuple[str, str], ...] = ()  # порождённые события: (имя события, id получателя)
 
     @property
     def accepted(self) -> bool:
@@ -125,7 +150,8 @@ class ProcessTemplate:
         if directory is not None:
             directory.check_roles(self.create_roles, "create_roles")
         self._states: dict[str, State] = {}
-        self._transitions: dict[tuple[str, str], list[Transition]] = {}
+        self._transitions: dict[tuple[str, str], list[Transition]] = {}  # (состояние, действие)
+        self._event_transitions: dict[tuple[str, str], list[Transition]] = {}  # (состояние, событие)
         self._handlers: dict[str, Handler] = {}
         # Предикаты, описанные в шаблоне (id -> предикат): из них собраны условия переходов.
         self.predicates: dict[str, Expression] = {}
@@ -156,18 +182,33 @@ class ProcessTemplate:
         *,
         name: str | None = None,
         condition: Expression | None = None,
+        emit: Iterable[Emit] = (),
+        trigger: str = ACTION,
+        sender_link: str | None = None,
     ) -> Transition:
+        """Добавить переход. trigger=action — по команде пользователя, trigger=event — по событию
+        (тогда event — имя события, а sender_link — связь получателя с допустимыми отправителями)."""
         for state in (source, target):
             if state not in self._states:
                 raise ConfigurationError(f"неизвестное состояние {state!r}")
         if self._states[source].final:
             raise ConfigurationError(f"из конечного состояния {source!r} переходов быть не может")
+        if trigger not in (ACTION, EVENT):
+            raise ConfigurationError(f"неизвестный тип перехода {trigger!r}")
         if not event:
-            raise ConfigurationError("имя действия не может быть пустым")
-        if self.actions and event not in self.actions:
-            raise ConfigurationError(f"действие {event!r} не объявлено в actions шаблона")
-        transition = Transition(source, event, target, guard, name, condition or Always())
-        self._transitions.setdefault((source, event), []).append(transition)
+            raise ConfigurationError("имя события не может быть пустым" if trigger == EVENT
+                                     else "имя действия не может быть пустым")
+        if trigger == ACTION:
+            if sender_link is not None:
+                raise ConfigurationError(f"переход по действию {event!r}: source допустим только у перехода по событию")
+            if self.actions and event not in self.actions:
+                raise ConfigurationError(f"действие {event!r} не объявлено в actions шаблона")
+        elif not sender_link:
+            raise ConfigurationError(f"переход по событию {event!r}: не указан source — связь с допустимыми отправителями")
+        emit = tuple(emit)
+        transition = Transition(source, event, target, guard, name, condition or Always(), emit, trigger, sender_link)
+        table = self._transitions if trigger == ACTION else self._event_transitions
+        table.setdefault((source, event), []).append(transition)
         return transition
 
     def register_handler(self, event: str, handler: Handler, *, replace: bool = False) -> None:
@@ -199,12 +240,18 @@ class ProcessTemplate:
         """Переходы-кандидаты по паре (состояние, действие) — строка таблицы автомата."""
         return list(self._transitions.get((state, event), []))
 
+    def event_transitions(self, state: str, event: str) -> list[Transition]:
+        """Переходы-кандидаты по паре (состояние, принятое событие)."""
+        return list(self._event_transitions.get((state, event), []))
+
     def transitions_from(self, state: str) -> tuple[Transition, ...]:
         return tuple(t for (src, _), ts in self._transitions.items() if src == state for t in ts)
 
     @property
     def all_transitions(self) -> tuple[Transition, ...]:
-        return tuple(t for ts in self._transitions.values() for t in ts)
+        """Все переходы: по действиям пользователей и по событиям."""
+        return tuple(t for table in (self._transitions, self._event_transitions)
+                     for ts in table.values() for t in ts)
 
 
 class ProcessInstance:
@@ -236,6 +283,7 @@ class ProcessInstance:
         self.context = context
         self._queue: deque[Message] = deque()
         self._current = template.initial
+        self._last_action: str | None = None  # последнее успешное пользовательское действие
 
     # --- конфигурация — делегируется шаблону ---------------------------------------------
     @property
@@ -293,6 +341,12 @@ class ProcessInstance:
         return self._current
 
     @property
+    def last_action(self) -> str | None:
+        """Идентификатор последнего успешного действия пользователя; None, если действий не было.
+        Отказ, ошибка и обработка события его не меняют."""
+        return self._last_action
+
+    @property
     def is_final(self) -> bool:
         return self.template.state(self._current).final
 
@@ -335,6 +389,9 @@ class ProcessInstance:
                 names = ", ".join(t.label() for t in allowed)
                 return fail(f"неоднозначный переход: выполнены условия нескольких переходов ({names})", ERROR)
             transition = allowed[0]
+            problem = self._emit_problem(transition)
+            if problem is not None:  # некому отправить событие: переход не выполняется
+                return fail(problem)
 
         result = None
         if handler is not None:
@@ -345,7 +402,69 @@ class ProcessInstance:
 
         target = transition.target if transition else source
         self._current = target
-        return ProcessResult(message, ACCEPTED, source, target, None, result)
+        self._last_action = message.event  # только успешное пользовательское действие
+        return ProcessResult(message, ACCEPTED, source, target, None, result, self._emitted(transition))
+
+    # --- события других процессов ------------------------------------------------------------
+    def receive(self, event: str, sender_id: str) -> ProcessResult:
+        """Обработать событие, пришедшее от объекта sender_id (вызывает ProcessEngine).
+
+        Не пользовательская команда: роли не проверяются, last_action не меняется. Шаги:
+          1. состояние конечное                                  → отказ;
+          2. по паре (состояние, событие) нет переходов           → отказ;
+          3. отправитель не входит в связь source получателя      → отказ;
+          4. из оставшихся выбираются переходы с истинным условием (над объектом получателя):
+               ни одного → отказ, больше одного → ошибка неоднозначного перехода;
+          5. выбранный переход выполняется (если он сам порождает события, связь не должна быть пуста).
+        При отказе и ошибке получатель не меняется."""
+        message = Message(event, {}, sender_id)
+        source = self._current
+
+        def fail(reason: str, status: str = REJECTED) -> ProcessResult:
+            return ProcessResult(message, status, source, source, reason)
+
+        if self.template.state(source).final:
+            return fail(f"процесс завершён: состояние {source!r} конечное")
+        candidates = self.template.event_transitions(source, event)
+        if not candidates:
+            return fail(f"в состоянии {source!r} нет перехода по событию {event!r}")
+        from_sender = [t for t in candidates if sender_id in self._link_ids(t.sender_link)]
+        if not from_sender:
+            links = ", ".join(sorted({repr(t.sender_link) for t in candidates}))
+            return fail(f"отправитель {sender_id!r} не входит в связь {links} получателя")
+        try:
+            allowed = [t for t in from_sender if t.allows(self, message)]
+        except Exception as exc:  # ошибка вычисления условия
+            return fail(f"ошибка вычисления условия: {exc}", ERROR)
+        if not allowed:
+            return fail(self._explain_failed(event, from_sender, "событию"))
+        if len(allowed) > 1:
+            names = ", ".join(t.label() for t in allowed)
+            return fail(f"неоднозначный переход: выполнены условия нескольких переходов ({names})", ERROR)
+        transition = allowed[0]
+        problem = self._emit_problem(transition)
+        if problem is not None:
+            return fail(problem)
+        self._current = transition.target
+        return ProcessResult(message, ACCEPTED, source, transition.target, None, None, self._emitted(transition))
+
+    def _link_ids(self, name: str | None) -> list[str]:
+        """Идентификаторы объектов по связи объекта этого процесса (пусто, если связи нет)."""
+        linked = getattr(self.context, "linked_ids", None)
+        return linked(name) if linked is not None and name else []
+
+    def _emit_problem(self, transition: Transition) -> str | None:
+        """Причина, по которой переход нельзя выполнить: связь получателей события отсутствует или пуста."""
+        for e in transition.emit:
+            if not self._link_ids(e.to):
+                return f"событие {e.event!r} некому отправить: связь {e.to!r} отсутствует или пуста"
+        return None
+
+    def _emitted(self, transition: Transition | None) -> tuple[tuple[str, str], ...]:
+        """События успешного перехода: по одному на каждого получателя из связи, в порядке emit и связи."""
+        if transition is None:
+            return ()
+        return tuple((e.event, target) for e in transition.emit for target in self._link_ids(e.to))
 
     def _access_denied(self, user_id: str | None) -> str | None:
         """Причина отказа по правам или None (доступ есть или проверка выключена)."""
@@ -360,9 +479,9 @@ class ProcessInstance:
             return f"требуется роль {need} (у пользователя {user.id!r} её нет)"
         return None
 
-    def _explain_failed(self, event: str, candidates: list[Transition]) -> str:
+    def _explain_failed(self, event: str, candidates: list[Transition], what: str = "действию") -> str:
         """Причина отказа по условию: какие предикаты оказались ложными."""
-        reason = f"условие перехода по действию {event!r} не выполнено"
+        reason = f"условие перехода по {what} {event!r} не выполнено"
         if self.context is None:
             return reason
         false = sorted({leaf for t in candidates for leaf in t.condition.false_leaves(self.context)})

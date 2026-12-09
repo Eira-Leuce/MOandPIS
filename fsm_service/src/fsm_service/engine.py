@@ -14,11 +14,20 @@
   * action: пользователь и объект существуют, процесс запущен и не завершён;
     дальше — проверки экземпляра (роль состояния, переход, условие).
 Отказ не меняет состояние. Рабочие данные — только в памяти.
+
+События между процессами (задание 3-1-2). Успешный переход, у которого в шаблоне есть emit,
+порождает по одному сообщению каждому объекту из связи; сообщения встают в ОДНУ общую очередь
+в памяти. Доставляет их ProcessService после завершения исходного шага и до следующей
+пользовательской команды, строго в порядке создания; события, порождённые получателем,
+идут в конец очереди. Отказ или ошибка получателя не отменяет переход источника и не мешает
+другим получателям; отклонённые и ошибочные шаги новых событий не порождают; повторной
+доставки нет. Внешний ввод принимает только start и action — события создаёт сам сервис.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .classes import ClassRegistry
@@ -45,6 +54,34 @@ class CommandResult:
         return self.status == ACCEPTED
 
 
+@dataclass(frozen=True)
+class EventMessage:
+    """Сообщение в очереди: имя события, объект-источник и объект-получатель."""
+
+    event: str
+    source: str  # id объекта, чей переход породил событие
+    target: str  # id объекта-получателя
+    caused_by: int | None = None  # id записи журнала (команды или события), породившей сообщение
+    depth: int = 1  # число событий в причинной цепочке от команды
+
+
+@dataclass(frozen=True)
+class EventResult:
+    """Итог одной попытки обработки события — то, что попадает в журнал."""
+
+    status: str  # accepted | rejected | error
+    event: str
+    source: str
+    target: str
+    state_before: str | None
+    state_after: str | None
+    reason: str | None = None
+
+    @property
+    def accepted(self) -> bool:
+        return self.status == ACCEPTED
+
+
 class ProcessEngine:
     def __init__(self, classes: ClassRegistry, objects: ObjectStore, directory: Directory | None = None) -> None:
         self.classes = classes
@@ -52,6 +89,9 @@ class ProcessEngine:
         self.directory = directory
         self._templates: dict[str, ProcessTemplate] = {}  # класс -> шаблон
         self._processes: dict[str, ProcessInstance] = {}  # id объекта -> экземпляр процесса
+        self._events: deque[EventMessage] = deque()  # единая очередь событий между процессами
+        # Предикаты по связанным процессам находят чужие процессы через хранилище объектов.
+        self.objects.process_lookup = self.process
 
     # --- шаблоны ----------------------------------------------------------------------
     def add_template(self, template: ProcessTemplate) -> ProcessTemplate:
@@ -127,4 +167,41 @@ class ProcessEngine:
         if instance is None:
             return reject(f"процесс над объектом {object_id!r} не запущен")
         r = instance.handle(action, sender=user)
+        if r.accepted:
+            self._enqueue(object_id, r.emitted)
         return CommandResult(r.status, user, object_id, r.source, r.target, r.reason, r.result)
+
+    # --- события между процессами -----------------------------------------------------
+    def _enqueue(self, source_id: str, emitted: tuple[tuple[str, str], ...],
+                 caused_by: int | None = None, depth: int = 1) -> None:
+        for event, target in emitted:
+            self._events.append(EventMessage(event, source_id, target, caused_by, depth))
+
+    @property
+    def pending_events(self) -> tuple[EventMessage, ...]:
+        return tuple(self._events)
+
+    def tag_new_events(self, cause: int) -> None:
+        """Сообщениям без причины (их породила только что выполненная команда) указать id её записи в журнале."""
+        self._events = deque(replace(m, caused_by=cause) if m.caused_by is None else m for m in self._events)
+
+    def next_event(self) -> EventMessage | None:
+        """Взять следующее сообщение в порядке создания; None, если очередь пуста."""
+        return self._events.popleft() if self._events else None
+
+    def deliver(self, message: EventMessage, cause: int) -> EventResult:
+        """Доставить одно сообщение получателю. cause — id записи журнала об этой доставке:
+        события, порождённые получателем, получают его как причину и встают в конец очереди."""
+
+        def result(status: str, before: str | None, after: str | None, reason: str | None = None) -> EventResult:
+            return EventResult(status, message.event, message.source, message.target, before, after, reason)
+
+        if self.objects.find(message.target) is None:
+            return result(REJECTED, None, None, f"неизвестный объект-получатель {message.target!r}")
+        instance = self._processes.get(message.target)
+        if instance is None:
+            return result(REJECTED, None, None, f"процесс над объектом {message.target!r} не запущен")
+        r = instance.receive(message.event, message.source)
+        if r.accepted:
+            self._enqueue(message.target, r.emitted, cause, message.depth + 1)
+        return result(r.status, r.source, r.target, r.reason)

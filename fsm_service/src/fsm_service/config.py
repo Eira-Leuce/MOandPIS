@@ -22,6 +22,27 @@
     handlers:                      # необязательно: действие -> имя хэндлера (код)
       submit: notify
 
+Взаимодействие процессов (задание 3-1-2):
+
+    predicates:
+      - id: customer_verified      # проверка процессов объектов по связи customer
+        process: customer          #   имя связи у текущего объекта (блок links в objects.yaml)
+        field: state               #   state | last_action
+        operator: '='              #   '=' | '!='
+        value: verified
+        aggregate: all             #   обязателен, даже для одного связанного объекта
+    transitions:
+      - from: verified             # источник: успешный переход порождает событие
+        action: revise
+        to: checking
+        emit:
+          - {event: customer_changed, to: orders}     # to — имя связи у объекта-источника
+      - from: ready                # получатель: переход по событию, без команды пользователя
+        on_event: customer_changed
+        source: customer           #   связь получателя с допустимыми отправителями
+        to: preparing
+        condition: [...]           #   необязательно; вычисляется над объектом получателя
+
 Каталог конфигурации (load_system_dir) содержит classes.yaml, objects.yaml,
 users.yaml и файлы шаблонов (любой YAML с ключом process).
 """
@@ -38,7 +59,7 @@ from .conditions import compile_condition, parse_predicates
 from .engine import ProcessEngine
 from .errors import ConfigurationError
 from .objects import load_objects_yaml
-from .service import Handler, ProcessTemplate
+from .service import EVENT, Emit, Handler, ProcessTemplate
 from .users import Directory, load_directory_yaml
 
 
@@ -55,6 +76,20 @@ def _initial_state(config: Mapping[str, Any], states: list[Mapping[str, Any]]) -
     if initial not in {s["id"] for s in states}:
         raise ConfigurationError(f"начальное состояние {initial!r} не описано в states")
     return initial
+
+
+def _parse_emit(data: Any, transition: Mapping[str, Any]) -> tuple[Emit, ...]:
+    """emit: [{event: имя, to: имя связи}, ...] — какие события порождает успешный переход."""
+    if data is None:
+        return ()
+    if not isinstance(data, list):
+        raise ConfigurationError(f"emit должен быть списком {{event, to}}: {transition}")
+    result = []
+    for item in data:
+        if not isinstance(item, Mapping) or not item.get("event") or not item.get("to"):
+            raise ConfigurationError(f"у элемента emit должны быть event и to (имя связи): {item!r}")
+        result.append(Emit(str(item["event"]), str(item["to"])))
+    return tuple(result)
 
 
 def load_template(
@@ -99,11 +134,18 @@ def load_template(
     predicates = parse_predicates(config.get("predicates") or [])
     template.predicates = dict(predicates)
     for t in config.get("transitions") or []:
-        event = t.get("action", t.get("event"))
-        if event is None or "from" not in t or "to" not in t:
-            raise ConfigurationError(f"у перехода должны быть from, action и to: {t}")
+        action, on_event = t.get("action", t.get("event")), t.get("on_event")
+        if (action is None) == (on_event is None) or "from" not in t or "to" not in t:
+            raise ConfigurationError(f"у перехода должны быть from, action и to (у перехода по событию вместо action — on_event, но не оба сразу): {t}")
+        if on_event is None and "source" in t:
+            raise ConfigurationError(f"переход по действию {action!r}: source допустим только у перехода по событию")
         condition = compile_condition(t.get("condition"), predicates)
-        template.add_transition(t["from"], event, t["to"], name=t.get("name"), condition=condition)
+        emit = _parse_emit(t.get("emit"), t)
+        if on_event is not None:
+            template.add_transition(t["from"], on_event, t["to"], name=t.get("name"), condition=condition,
+                                    emit=emit, trigger=EVENT, sender_link=t.get("source"))
+        else:
+            template.add_transition(t["from"], action, t["to"], name=t.get("name"), condition=condition, emit=emit)
 
     for event, handler_name in (config.get("handlers") or {}).items():
         if handler_name not in handlers:
