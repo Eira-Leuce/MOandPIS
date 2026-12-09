@@ -10,6 +10,12 @@
   * состав пропущен — пустой список.
 Границы min/max и quantity_min/quantity_max при загрузке не проверяются:
 их проверяют предикаты переходов (in_range).
+
+Связи объектов (задание 3-1-2). Именованная связь — запись у конкретного объекта:
+«имя связи → список идентификаторов связанных объектов» (блок links рядом с values).
+Связи направленные: ссылка от заказа к заказчику обратной не создаёт. Связи не являются
+параметрами классов, а их имена используют шаблоны процессов (предикаты по процессам
+связанных объектов, отправка и приём событий).
 """
 
 from __future__ import annotations
@@ -17,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from numbers import Real
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 import yaml
 
@@ -38,6 +44,7 @@ class ProcessObject:
     registry: ClassRegistry
     values: dict[str, Any] = field(default_factory=dict)
     store: "ObjectStore | None" = field(default=None, repr=False, compare=False)
+    links: dict[str, list[str]] = field(default_factory=dict)  # имя связи -> id связанных объектов
 
     def parameter(self, name: str) -> ParameterDef | None:
         return self.registry.parameters(self.class_id).get(name)
@@ -61,6 +68,18 @@ class ProcessObject:
     def is_instance_of(self, class_id: str) -> bool:
         return class_id in self.registry and self.registry.is_subclass(self.class_id, class_id)
 
+    def linked_ids(self, name: str) -> list[str]:
+        """Идентификаторы объектов по связи name; пустой список, если связи нет."""
+        return list(self.links.get(name, ()))
+
+    def linked_processes(self, name: str) -> list[Any]:
+        """Экземпляры процессов связанных объектов (по порядку связи).
+
+        Элемент — None, если над связанным объектом процесс не запущен. Связь отсутствует
+        или пуста — пустой список."""
+        lookup = self.store.process_lookup if self.store is not None else None
+        return [lookup(i) if lookup is not None else None for i in self.links.get(name, ())]
+
 
 class ObjectStore:
     """Все загруженные объекты в памяти: id → объект."""
@@ -68,8 +87,17 @@ class ObjectStore:
     def __init__(self, registry: ClassRegistry) -> None:
         self.registry = registry
         self._objects: dict[str, ProcessObject] = {}
+        # Как найти запущенный процесс по id объекта; задаёт ProcessEngine. Хранилище о процессах
+        # ничего не знает: оно только отвечает на вопрос предикатов «что у связанных процессов».
+        self.process_lookup: Callable[[str], Any] | None = None
 
-    def add(self, object_id: str, class_id: str, values: Mapping[str, Any] | None = None) -> ProcessObject:
+    def add(
+        self,
+        object_id: str,
+        class_id: str,
+        values: Mapping[str, Any] | None = None,
+        links: Mapping[str, Any] | None = None,
+    ) -> ProcessObject:
         if not object_id:
             raise ConfigurationError("у объекта нет id")
         if object_id in self._objects:
@@ -96,13 +124,18 @@ class ObjectStore:
                     f"объект {object_id!r}: значение {value!r} не соответствует типу {p.type} параметра {name!r}"
                 )
             result[name] = value
-        obj = ProcessObject(object_id, class_id, self.registry, result, self)
+        obj = ProcessObject(object_id, class_id, self.registry, result, self, _parse_links(object_id, links))
         self._objects[object_id] = obj
         return obj
 
     def check_references(self) -> None:
-        """Ссылки составов указывают на существующие объекты подходящего класса."""
+        """Ссылки составов указывают на существующие объекты подходящего класса;
+        связи — на существующие объекты (класс связанных объектов не ограничен)."""
         for obj in self._objects.values():
+            for link, targets in obj.links.items():
+                for ref in targets:
+                    if ref not in self._objects:
+                        raise ConfigurationError(f"объект {obj.id!r}, связь {link!r}: нет объекта {ref!r}")
             for name, p in self.registry.parameters(obj.class_id).items():
                 if not p.is_composition:
                     continue
@@ -133,13 +166,31 @@ class ObjectStore:
         return tuple(self._objects.values())
 
 
+def _parse_links(object_id: str, links: Mapping[str, Any] | None) -> dict[str, list[str]]:
+    """links: {имя связи: [id объектов]} -> словарь списков; формат проверяется при загрузке."""
+    if links is None:
+        return {}
+    if not isinstance(links, Mapping):
+        raise ConfigurationError(f"объект {object_id!r}: links должен быть словарём «имя связи → список id»")
+    result: dict[str, list[str]] = {}
+    for name, targets in links.items():
+        if not isinstance(name, str) or not name:
+            raise ConfigurationError(f"объект {object_id!r}: имя связи должно быть непустой строкой")
+        if targets is None:
+            targets = []
+        if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
+            raise ConfigurationError(f"объект {object_id!r}: связь {name!r} — список идентификаторов объектов")
+        result[name] = list(targets)
+    return result
+
+
 def load_objects(data: Mapping[str, Any] | Iterable[Mapping[str, Any]], registry: ClassRegistry) -> ObjectStore:
     items = list(data.get("objects") or []) if isinstance(data, Mapping) else list(data)
     store = ObjectStore(registry)
     for o in items:
         if "class" not in o:
             raise ConfigurationError(f"у объекта не указан класс: {o}")
-        store.add(o.get("id"), o["class"], o.get("values"))
+        store.add(o.get("id"), o["class"], o.get("values"), o.get("links"))
     store.check_references()
     return store
 
