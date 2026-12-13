@@ -16,11 +16,13 @@
 Связи направленные: ссылка от заказа к заказчику обратной не создаёт. Связи не являются
 параметрами классов, а их имена используют шаблоны процессов (предикаты по процессам
 связанных объектов, отправка и приём событий).
+Связь можно собрать из нескольких параметров состава: {from_composition: [имя, ...]}.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from math import isfinite
 from numbers import Real
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -51,6 +53,17 @@ class ProcessObject:
 
     def get_value(self, name: str) -> Any:
         return self.values.get(name)
+
+    def validate_updates(self, updates: Mapping[str, Any]) -> None:
+        """Проверить тип замеров. Рабочие допуски проверяют условия переходов."""
+        for name, value in updates.items():
+            parameter = self.parameter(name)
+            if parameter is None or parameter.is_composition:
+                raise ConfigurationError(f"объект {self.id!r}: {name!r} не является скалярным параметром")
+            if not matches_type(value, parameter.type):
+                raise ConfigurationError(f"значение {name!r} должно соответствовать типу {parameter.type}")
+            if isinstance(value, float) and not isfinite(value):
+                raise ConfigurationError(f"значение {name!r} должно быть конечным числом")
 
     def get_range(self, name: str) -> tuple[Real | None, Real | None]:
         p = self.parameter(name)
@@ -124,7 +137,8 @@ class ObjectStore:
                     f"объект {object_id!r}: значение {value!r} не соответствует типу {p.type} параметра {name!r}"
                 )
             result[name] = value
-        obj = ProcessObject(object_id, class_id, self.registry, result, self, _parse_links(object_id, links))
+        obj = ProcessObject(object_id, class_id, self.registry, result, self,
+                            _parse_links(object_id, links, params, result))
         self._objects[object_id] = obj
         return obj
 
@@ -166,8 +180,9 @@ class ObjectStore:
         return tuple(self._objects.values())
 
 
-def _parse_links(object_id: str, links: Mapping[str, Any] | None) -> dict[str, list[str]]:
-    """links: {имя связи: [id объектов]} -> словарь списков; формат проверяется при загрузке."""
+def _parse_links(object_id: str, links: Mapping[str, Any] | None, parameters: Mapping[str, ParameterDef],
+                 values: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Разрешить явные адресаты и ссылки на параметры состава объекта."""
     if links is None:
         return {}
     if not isinstance(links, Mapping):
@@ -176,10 +191,21 @@ def _parse_links(object_id: str, links: Mapping[str, Any] | None) -> dict[str, l
     for name, targets in links.items():
         if not isinstance(name, str) or not name:
             raise ConfigurationError(f"объект {object_id!r}: имя связи должно быть непустой строкой")
+        where = f"объект {object_id!r}, связь {name!r}"
+        if isinstance(targets, Mapping):
+            parts = targets.get("from_composition")
+            if (set(targets) != {"from_composition"} or not isinstance(parts, list) or not parts
+                    or not all(isinstance(part, str) and part for part in parts)):
+                raise ConfigurationError(f"{where}: ожидается from_composition со списком имён состава")
+            for part in parts:
+                if part not in parameters or not parameters[part].is_composition:
+                    raise ConfigurationError(f"{where}: {part!r} не является параметром состава")
+            result[name] = list(dict.fromkeys(target for part in parts for target in values[part]))
+            continue
         if targets is None:
             targets = []
         if not isinstance(targets, list) or not all(isinstance(t, str) and t for t in targets):
-            raise ConfigurationError(f"объект {object_id!r}: связь {name!r} — список идентификаторов объектов")
+            raise ConfigurationError(f"{where}: ожидается список идентификаторов объектов")
         result[name] = list(targets)
     return result
 
