@@ -37,11 +37,12 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Mapping
 
 from .conditions import Always, EvaluationContext, Expression
 from .errors import ConfigurationError
+from .objects import ProcessObject
 from .users import Directory, User
 
 Guard = Callable[["ProcessInstance", "Message"], bool]
@@ -57,6 +58,7 @@ class Message:
     event: str
     payload: dict[str, Any] = field(default_factory=dict)
     sender: str | None = None
+    updates: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,7 @@ class Transition:
     emit: tuple[Emit, ...] = ()  # какие события порождает успешный переход
     trigger: str = ACTION  # action — команда пользователя; event — событие другого процесса
     sender_link: str | None = None  # у перехода по событию: связь получателя с допустимыми отправителями
+    updates: frozenset[str] = frozenset()  # точный набор полей, передаваемый действием
 
     def allows(self, service: "ProcessInstance", message: Message) -> bool:
         if not self.condition.eval(service.context):
@@ -110,6 +113,7 @@ class ProcessResult:
     reason: str | None = None
     result: Any = None  # то, что вернул хэндлер
     emitted: tuple[tuple[str, str], ...] = ()  # порождённые события: (имя события, id получателя)
+    changes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def accepted(self) -> bool:
@@ -134,12 +138,20 @@ class ProcessTemplate:
         id: str | None = None,
         title: str = "",
         class_id: str | None = None,
+        class_ids: Iterable[str] = (),
         actions: Mapping[str, str] | None = None,
         initial_title: str = "",
     ) -> None:
         self.id = id
         self.title = title
-        self.class_id = class_id  # точный класс объектов, к которому привязан шаблон
+        self.class_id = class_id  # прежняя однотипная привязка
+        self._class_ids = tuple(class_ids)
+        if class_id is not None and self._class_ids:
+            raise ConfigurationError("укажите class или classes")
+        if any(not isinstance(item, str) or not item for item in self.class_ids):
+            raise ConfigurationError("идентификатор класса должен быть непустой строкой")
+        if len(set(self.class_ids)) != len(self.class_ids):
+            raise ConfigurationError("классы шаблона не должны повторяться")
         # Объявленные действия (id -> название). Если заданы, переходы могут
         # использовать только их — так ловятся опечатки в шаблоне.
         self.actions: dict[str, str] = dict(actions or {})
@@ -157,6 +169,11 @@ class ProcessTemplate:
         self.predicates: dict[str, Expression] = {}
         self.add_state(initial_state, final=final, roles=roles, title=initial_title)
         self.initial = initial_state
+
+    @property
+    def class_ids(self) -> tuple[str, ...]:
+        """Точные классы объектов. Неявного наследования шаблонов нет."""
+        return (self.class_id,) if self.class_id is not None else self._class_ids
 
     # --- динамическая конфигурация --------------------------------------------------
     def add_state(self, name: str, *, final: bool = False, roles: Iterable[str] = (), title: str = "") -> State:
@@ -185,6 +202,7 @@ class ProcessTemplate:
         emit: Iterable[Emit] = (),
         trigger: str = ACTION,
         sender_link: str | None = None,
+        updates: Iterable[str] = (),
     ) -> Transition:
         """Добавить переход. trigger=action — по команде пользователя, trigger=event — по событию
         (тогда event — имя события, а sender_link — связь получателя с допустимыми отправителями)."""
@@ -205,8 +223,15 @@ class ProcessTemplate:
                 raise ConfigurationError(f"действие {event!r} не объявлено в actions шаблона")
         elif not sender_link:
             raise ConfigurationError(f"переход по событию {event!r}: не указан source — связь с допустимыми отправителями")
-        emit = tuple(emit)
-        transition = Transition(source, event, target, guard, name, condition or Always(), emit, trigger, sender_link)
+        updates = tuple(updates)
+        if updates and trigger != ACTION:
+            raise ConfigurationError("updates допустим только у перехода по действию")
+        if any(not isinstance(item, str) or not item for item in updates):
+            raise ConfigurationError("updates должен содержать непустые имена параметров")
+        if len(set(updates)) != len(updates):
+            raise ConfigurationError("имена параметров в updates не должны повторяться")
+        transition = Transition(source, event, target, guard, name, condition or Always(), tuple(emit),
+                                trigger, sender_link, frozenset(updates))
         table = self._transitions if trigger == ACTION else self._event_transitions
         table.setdefault((source, event), []).append(transition)
         return transition
@@ -303,9 +328,10 @@ class ProcessInstance:
         return self.template.on(event, replace=replace)
 
     # --- очередь сообщений ----------------------------------------------------------------
-    def send(self, event: str, payload: dict[str, Any] | None = None, *, sender: str | None = None) -> Message:
+    def send(self, event: str, payload: dict[str, Any] | None = None, *, sender: str | None = None,
+             updates: Mapping[str, Any] | None = None) -> Message:
         """Поставить сообщение в очередь (без обработки)."""
-        message = Message(event, dict(payload or {}), sender)
+        message = Message(event, dict(payload or {}), sender, dict(updates or {}))
         self._queue.append(message)
         return message
 
@@ -326,11 +352,12 @@ class ProcessInstance:
             results.append(self._dispatch(self._queue.popleft()))
         return results
 
-    def handle(self, event: str, payload: dict[str, Any] | None = None, *, sender: str | None = None) -> ProcessResult:
+    def handle(self, event: str, payload: dict[str, Any] | None = None, *, sender: str | None = None,
+               updates: Mapping[str, Any] | None = None) -> ProcessResult:
         """Отправить и сразу обработать одно сообщение (очередь должна быть пуста)."""
         if self._queue:
             raise RuntimeError("в очереди есть необработанные сообщения; используйте process_all()")
-        self.send(event, payload, sender=sender)
+        self.send(event, payload, sender=sender, updates=updates)
         result = self.process_next()
         assert result is not None
         return result
@@ -377,6 +404,46 @@ class ProcessInstance:
         if not candidates and handler is None:
             return fail(f"действие {message.event!r} не предусмотрено в состоянии {source!r}")
 
+        updates = message.updates
+        if updates or any(t.updates for t in candidates):
+            compatible = [t for t in candidates if t.updates == updates.keys()]
+            if not compatible:
+                expected = sorted({tuple(sorted(t.updates)) for t in candidates}) or [()]
+                return fail(f"неверный набор updates: допустимые наборы параметров {expected}", ERROR)
+            candidates = compatible
+        if not updates:
+            return self._apply_action(message, candidates, handler)
+        if not isinstance(self.context, ProcessObject):
+            return fail("updates требует объекта с параметрами", ERROR)
+        try:
+            self.context.validate_updates(updates)
+        except ConfigurationError as exc:
+            return fail(str(exc), ERROR)
+        return self._apply_with_updates(self.context, message, candidates, handler)
+
+    def _apply_with_updates(self, obj: ProcessObject, message: Message, candidates: list[Transition],
+                            handler: Handler | None) -> ProcessResult:
+        """Подставить новые значения при выборе перехода, сохранить их только при успехе."""
+        previous = obj.values
+        updates = message.updates
+        changes = {key: {"before": previous.get(key), "after": value}
+                   for key, value in updates.items() if previous.get(key) != value}
+        obj.values = previous | updates
+        try:
+            result = self._apply_action(message, candidates, handler)
+        finally:
+            obj.values = previous
+        if result.accepted:
+            previous.update(updates)
+            return replace(result, changes=changes)
+        return result
+
+    def _apply_action(self, message: Message, candidates: list[Transition], handler: Handler | None) -> ProcessResult:
+        source = self._current
+
+        def fail(reason: str, status: str = REJECTED) -> ProcessResult:
+            return ProcessResult(message, status, source, source, reason)
+
         transition: Transition | None = None
         if candidates:
             try:
@@ -401,9 +468,10 @@ class ProcessInstance:
                 return fail(f"ошибка в хэндлере события {message.event!r}: {exc}", ERROR)
 
         target = transition.target if transition else source
+        emitted = self._emitted(transition)
         self._current = target
         self._last_action = message.event  # только успешное пользовательское действие
-        return ProcessResult(message, ACCEPTED, source, target, None, result, self._emitted(transition))
+        return ProcessResult(message, ACCEPTED, source, target, None, result, emitted)
 
     # --- события других процессов ------------------------------------------------------------
     def receive(self, event: str, sender_id: str) -> ProcessResult:

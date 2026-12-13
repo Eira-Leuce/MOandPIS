@@ -7,8 +7,8 @@
     состояние. Загруженный объект ещё не означает запущенный процесс.
 
 Правила:
-  * у класса не более одного шаблона; поле class шаблона точно совпадает с классом
-    объекта — шаблоны не наследуются, даже при наследовании параметров;
+  * у класса не более одного шаблона; привязка class или classes перечисляет точные
+    классы объектов. Шаблоны не наследуются вместе с параметрами;
   * start: пользователь и объект существуют, для класса объекта есть шаблон,
     у пользователя есть роль запуска (create_roles), процесс ещё не запущен;
   * action: пользователь и объект существуют, процесс запущен и не завершён;
@@ -27,8 +27,8 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, replace
-from typing import Any
+from dataclasses import dataclass, field, replace
+from typing import Any, Mapping
 
 from .classes import ClassRegistry
 from .errors import ConfigurationError
@@ -48,6 +48,7 @@ class CommandResult:
     state_after: str | None
     reason: str | None = None
     result: Any = None  # то, что вернул хэндлер действия
+    changes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def accepted(self) -> bool:
@@ -95,13 +96,21 @@ class ProcessEngine:
 
     # --- шаблоны ----------------------------------------------------------------------
     def add_template(self, template: ProcessTemplate) -> ProcessTemplate:
-        if template.class_id is None:
-            raise ConfigurationError(f"шаблон {template.id!r} не привязан к классу (поле class)")
-        self.classes.get(template.class_id)  # класс должен существовать
-        if template.class_id in self._templates:
-            raise ConfigurationError(
-                f"у класса {template.class_id!r} уже есть шаблон {self._templates[template.class_id].id!r}"
-            )
+        if not template.class_ids:
+            raise ConfigurationError(f"шаблон {template.id!r} не привязан к классу (class или classes)")
+        for class_id in template.class_ids:
+            self.classes.get(class_id)
+            if class_id in self._templates:
+                raise ConfigurationError(
+                    f"у класса {class_id!r} уже есть шаблон {self._templates[class_id].id!r}"
+                )
+            parameters = self.classes.parameters(class_id)
+            for transition in template.all_transitions:
+                invalid = sorted(name for name in transition.updates
+                                 if name not in parameters or parameters[name].is_composition)
+                if invalid:
+                    raise ConfigurationError(f"класс {class_id!r}, действие {transition.event!r}: "
+                                             f"updates требует скалярные параметры, неверные имена {invalid}")
         if self.directory is not None:
             if template.directory is not None and template.directory is not self.directory:
                 raise ConfigurationError(f"шаблон {template.id!r} загружен с другим справочником пользователей")
@@ -109,7 +118,7 @@ class ProcessEngine:
             for state in template.states:
                 self.directory.check_roles(state.roles, f"шаблон {template.id!r}, состояние {state.name!r}")
             template.directory = self.directory
-        self._templates[template.class_id] = template
+        self._templates.update(dict.fromkeys(template.class_ids, template))
         return template
 
     def template_for(self, class_id: str) -> ProcessTemplate | None:
@@ -118,7 +127,7 @@ class ProcessEngine:
 
     @property
     def templates(self) -> tuple[ProcessTemplate, ...]:
-        return tuple(self._templates.values())
+        return tuple(dict.fromkeys(self._templates.values()))
 
     # --- процессы ---------------------------------------------------------------------
     def process(self, object_id: str) -> ProcessInstance | None:
@@ -155,7 +164,8 @@ class ProcessEngine:
         self._processes[object_id] = instance
         return CommandResult(ACCEPTED, user, object_id, None, instance.state, None)
 
-    def act(self, user: str | None, object_id: str | None, action: str) -> CommandResult:
+    def act(self, user: str | None, object_id: str | None, action: str, *,
+            updates: Mapping[str, Any] | None = None) -> CommandResult:
         def reject(reason: str, state: str | None = None) -> CommandResult:
             return CommandResult(REJECTED, user, object_id, state, state, reason)
 
@@ -166,10 +176,10 @@ class ProcessEngine:
         instance = self._processes.get(object_id)
         if instance is None:
             return reject(f"процесс над объектом {object_id!r} не запущен")
-        r = instance.handle(action, sender=user)
+        r = instance.handle(action, sender=user, updates=updates)
         if r.accepted:
             self._enqueue(object_id, r.emitted)
-        return CommandResult(r.status, user, object_id, r.source, r.target, r.reason, r.result)
+        return CommandResult(r.status, user, object_id, r.source, r.target, r.reason, r.result, r.changes)
 
     # --- события между процессами -----------------------------------------------------
     def _enqueue(self, source_id: str, emitted: tuple[tuple[str, str], ...],

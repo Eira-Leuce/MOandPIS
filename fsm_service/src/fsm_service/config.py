@@ -45,6 +45,10 @@
 
 Каталог конфигурации (load_system_dir) содержит classes.yaml, objects.yaml,
 users.yaml и файлы шаблонов (любой YAML с ключом process).
+
+Вместо class можно задать classes — список точных классов с общим шаблоном.
+Переход по действию может объявлять updates — список изменяемых скалярных
+параметров объекта. Команда передаёт значения всех перечисленных параметров.
 """
 
 from __future__ import annotations
@@ -116,6 +120,12 @@ def load_template(
             raise ConfigurationError(f"у действия нет id: {a}")
         actions[a["id"]] = a.get("title", "")
 
+    class_ids = config.get("classes", [])
+    if "classes" in config:
+        if "class" in config:
+            raise ConfigurationError("укажите class или classes")
+        if not isinstance(class_ids, list) or not class_ids:
+            raise ConfigurationError("classes должен быть непустым списком идентификаторов")
     template = ProcessTemplate(
         initial,
         directory=directory,
@@ -123,6 +133,7 @@ def load_template(
         id=config.get("process"),
         title=config.get("title", ""),
         class_id=config.get("class"),
+        class_ids=class_ids,
         actions=actions,
         initial_title=by_id[initial].get("title", ""),
         **flags(by_id[initial]),
@@ -141,11 +152,17 @@ def load_template(
             raise ConfigurationError(f"переход по действию {action!r}: source допустим только у перехода по событию")
         condition = compile_condition(t.get("condition"), predicates)
         emit = _parse_emit(t.get("emit"), t)
+        updates = t.get("updates", [])
+        if not isinstance(updates, list):
+            raise ConfigurationError(f"updates должен быть списком имён параметров: {t}")
+        if "updates" in t and on_event is not None:
+            raise ConfigurationError("updates допустим только у перехода по действию")
         if on_event is not None:
             template.add_transition(t["from"], on_event, t["to"], name=t.get("name"), condition=condition,
                                     emit=emit, trigger=EVENT, sender_link=t.get("source"))
         else:
-            template.add_transition(t["from"], action, t["to"], name=t.get("name"), condition=condition, emit=emit)
+            template.add_transition(t["from"], action, t["to"], name=t.get("name"), condition=condition,
+                                    emit=emit, updates=updates)
 
     for event, handler_name in (config.get("handlers") or {}).items():
         if handler_name not in handlers:
