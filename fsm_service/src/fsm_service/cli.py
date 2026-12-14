@@ -9,6 +9,7 @@
     start  <пользователь> <объект>            — запустить процесс над объектом
     act    <пользователь> <объект> <действие> — выполнить действие
     {"type": "action", ...}                   — команда в формате JSON
+                                             updates — замеры, metadata — данные журнала
     status <объект>                           — параметры, состояние, доступные действия
     objects | users | log | log json | help | quit
 В файле сценария: «## текст» — заголовок раздела, «# текст» — пояснение.
@@ -27,7 +28,7 @@ import sys
 import time
 from typing import TextIO
 
-from .commands import JsonLinesLog, MemoryLog, ProcessService, TeeLog
+from .commands import Action, CommandError, JsonLinesLog, MemoryLog, ProcessService, TeeLog, parse_command
 from .config import load_system_dir
 from .engine import ProcessEngine
 from .errors import ConfigurationError
@@ -161,7 +162,9 @@ class Console:
         line = "═" * self.width
         self.print(self.s(line, "cyan"))
         for t in e.templates:
-            self.print(self.s(f"  {t.title or t.id}", "bold") + self.s(f"   шаблон {t.id}, класс {t.class_id}", "gray"))
+            class_label = "классы" if len(t.class_ids) > 1 else "класс"
+            classes = ", ".join(t.class_ids)
+            self.print(self.s(f"  {t.title or t.id}", "bold") + self.s(f"   шаблон {t.id}, {class_label} {classes}", "gray"))
         self.print(f"  Загружено: классов {len(e.classes.classes)}, объектов {len(e.objects.objects)}, "
                    f"шаблонов {len(e.templates)}. " + self.s("Процессы не запущены.", "italic"))
         self.print(self.s(line, "cyan"))
@@ -175,6 +178,17 @@ class Console:
         self.print(self.s(f"  » {text}", "italic", "gray"))
 
     def command(self, line: str) -> None:
+        if line.startswith("{"):
+            try:
+                action = parse_command(line)
+            except CommandError:
+                action = None
+            if isinstance(action, Action) and (action.updates is not None or action.metadata is not None):
+                line = f"act {action.user} {action.object_id} {action.action}"
+                if action.updates is not None:
+                    line += "  [замеры]"
+                if action.metadata is not None:
+                    line += "  [метаданные]"
         self.type_out(self.s("> ", "cyan", "bold") + self.s(line, "cyan"))
 
     def result(self, entry: dict) -> None:
@@ -186,6 +200,10 @@ class Console:
             old, new = self.state_title(obj, before), self.state_title(obj, after)
             pretty = (f"{old} → {new}" if old else new) if new else ""
             self.print(f"{head} {self.s(arrow, 'bold')}   {self.s(pretty, 'gray')}")
+            for name, change in entry.get("changes", {}).items():
+                previous = json.dumps(change["before"], ensure_ascii=False)
+                current = json.dumps(change["after"], ensure_ascii=False)
+                self.print(self.s(f"    {name}: {previous} → {current}", "gray"))
         else:
             self.print(f"{head} {entry['reason']}")
             process = self.engine.process(obj) if obj else None
