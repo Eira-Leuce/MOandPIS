@@ -1,0 +1,58 @@
+process: crane_maintenance
+title: Техническое обслуживание и ремонт крана
+classes: [rail_crane, mobile_crane]
+create_roles: [mechanic]
+actions:
+  - {id: open, title: Открыть цикл и записать наработку и замер каната}
+  - {id: repair_rope, title: Записать контрольный замер после замены каната}
+  - {id: handover, title: Сдать работу}
+  - {id: release, title: Принять работу и разрешить пуск}
+states:
+  - {id: operating, title: В эксплуатации, initial: true, roles: [mechanic]}
+  - {id: servicing, title: Обслуживание и проверка узлов, roles: [mechanic]}
+  - {id: ready_for_handover, title: Узлы проверены, roles: [mechanic]}
+  - {id: awaiting_acceptance, title: Работа сдана, roles: [engineer]}
+predicates:
+  - {id: hours_valid, parameter: operating_hours, operator: in_range}
+  - {id: rope_measured, parameter: rope_breaks, operator: filled}
+  - {id: rope_ok, parameter: rope_breaks, operator: in_range}
+  - {id: components_idle, process: components, field: state, operator: "=", value: idle, aggregate: all}
+  - {id: components_ready, process: components, field: state, operator: "=", value: ready, aggregate: all}
+  - {id: brake_present, parameter: brake, operator: in_range}
+  - {id: limiter_present, parameter: limiter, operator: in_range}
+transitions:
+  - from: operating
+    action: open
+    to: servicing
+    updates: [operating_hours, rope_breaks]
+    condition: [[hours_valid, rope_measured, brake_present, limiter_present, components_idle]]
+    emit: [{event: maintenance_opened, to: components}]
+  - from: servicing
+    on_event: component_ready
+    source: components
+    to: servicing
+    condition: [["not components_ready"]]
+  - from: servicing
+    on_event: component_ready
+    source: components
+    to: ready_for_handover
+    condition: [[components_ready]]
+  - from: servicing
+    action: repair_rope
+    to: servicing
+    updates: [rope_breaks]
+    condition: [[rope_ok]]
+  - from: ready_for_handover
+    action: repair_rope
+    to: ready_for_handover
+    updates: [rope_breaks]
+    condition: [[rope_ok]]
+  - from: ready_for_handover
+    action: handover
+    to: awaiting_acceptance
+    condition: [[rope_ok, components_ready]]
+  - from: awaiting_acceptance
+    action: release
+    to: operating
+    condition: [[rope_ok, components_ready]]
+    emit: [{event: maintenance_closed, to: components}]

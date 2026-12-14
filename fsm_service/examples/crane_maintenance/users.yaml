@@ -1,0 +1,9 @@
+roles:
+  - {id: mechanic, title: Бригадир или электромеханик по ремонту кранов}
+  - {id: calibrator, title: Наладчик приборов безопасности}
+  - {id: engineer, title: ИТР (ответственный за исправное состояние подъёмных сооружений)}
+users:
+  - {id: sokolov, name: Соколов Е. В., roles: [mechanic]}
+  - {id: kuzmin, name: Кузьмин А. Т., roles: [mechanic]}
+  - {id: calibrator, name: Наладчик приборов безопасности, roles: [calibrator]}
+  - {id: volkov, name: Волков П. Р., roles: [engineer]}

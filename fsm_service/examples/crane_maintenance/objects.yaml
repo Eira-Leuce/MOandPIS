@@ -1,0 +1,49 @@
+objects:
+  - id: crane-3104
+    class: rail_crane
+    values:
+      model: Кран мостовой электрический МК-16/3,2
+      serial: "3104"
+      brake: [brake-t14]
+      limiter: [limiter-on07]
+    links: {components: {from_composition: [brake, limiter]}}
+  - id: crane-4189
+    class: mobile_crane
+    values:
+      model: Автокран стреловой КС-45717
+      serial: "4189"
+      brake: [brake-t29]
+      limiter: [limiter-on12]
+    links: {components: {from_composition: [brake, limiter]}}
+  - id: crane-1052
+    class: rail_crane
+    values:
+      model: Кран козловой КК-20
+      serial: "1052"
+      brake: [brake-t09]
+      limiter: [limiter-on03]
+    links: {components: {from_composition: [brake, limiter]}}
+  - id: brake-t14
+    class: lift_brake
+    values: {serial: Т-14}
+    links: {owner: [crane-3104]}
+  - id: brake-t29
+    class: lift_brake
+    values: {serial: Т-29}
+    links: {owner: [crane-4189]}
+  - id: brake-t09
+    class: lift_brake
+    values: {serial: Т-09}
+    links: {owner: [crane-1052]}
+  - id: limiter-on07
+    class: load_limiter
+    values: {model: ОНК-160М, serial: ОН-07}
+    links: {owner: [crane-3104]}
+  - id: limiter-on12
+    class: load_limiter
+    values: {model: ОНК-160С, serial: ОН-12}
+    links: {owner: [crane-4189]}
+  - id: limiter-on03
+    class: load_limiter
+    values: {model: ОНК-160М, serial: ОН-03}
+    links: {owner: [crane-1052]}

@@ -1,0 +1,35 @@
+process: limiter_maintenance
+title: Проверка ограничителя нагрузки
+class: load_limiter
+create_roles: [mechanic]
+actions:
+  - {id: inspect, title: Измерить погрешность срабатывания}
+  - {id: repair, title: Записать погрешность после тарировки}
+states:
+  - {id: idle, title: Ожидание нового цикла, initial: true}
+  - {id: inspection, title: Осмотр ограничителя, roles: [mechanic]}
+  - {id: repair_required, title: Тарировка ограничителя, roles: [calibrator]}
+  - {id: ready, title: Ограничитель исправен}
+predicates:
+  - {id: reading_present, parameter: trigger_error, operator: filled}
+  - {id: reading_ok, parameter: trigger_error, operator: in_range}
+transitions:
+  - {from: idle, on_event: maintenance_opened, source: owner, to: inspection}
+  - from: inspection
+    action: inspect
+    to: ready
+    updates: [trigger_error]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - from: inspection
+    action: inspect
+    to: repair_required
+    updates: [trigger_error]
+    condition: [[reading_present, "not reading_ok"]]
+  - from: repair_required
+    action: repair
+    to: ready
+    updates: [trigger_error]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - {from: ready, on_event: maintenance_closed, source: owner, to: idle}

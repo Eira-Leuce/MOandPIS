@@ -1,0 +1,29 @@
+classes:
+  - id: crane
+    title: Грузоподъёмный кран
+    parameters:
+      - {id: model, title: Наименование и марка, type: string}
+      - {id: serial, title: Заводской номер, type: string}
+      - {id: operating_hours, title: Наработка с начала эксплуатации (ч), type: integer, min: 0}
+      - {id: rope_breaks, title: Число обрывов проволок каната, type: integer, min: 0, max: 4}
+      - {id: brake, title: Тормоз подъёма, type: lift_brake, quantity_min: 1, quantity_max: 1}
+      - {id: limiter, title: Ограничитель нагрузки, type: load_limiter, quantity_min: 1, quantity_max: 1}
+  - id: rail_crane
+    title: Рельсовый кран (мостовой или козловой)
+    parent: crane
+  - id: mobile_crane
+    title: Стреловой автокран
+    parent: crane
+    parameters:
+      - {id: rope_breaks, title: Число обрывов проволок каната, type: integer, min: 0, max: 3}
+  - id: lift_brake
+    title: Тормоз подъёма
+    parameters:
+      - {id: serial, title: Номер узла, type: string}
+      - {id: lining_wear, title: Износ накладок (%), type: decimal, min: 0, max: 50}
+  - id: load_limiter
+    title: Ограничитель нагрузки
+    parameters:
+      - {id: model, title: Марка, type: string}
+      - {id: serial, title: Номер узла, type: string}
+      - {id: trigger_error, title: Погрешность срабатывания (%), type: decimal, min: 0, max: 5.0}

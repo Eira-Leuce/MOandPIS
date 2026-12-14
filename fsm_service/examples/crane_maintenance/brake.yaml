@@ -1,0 +1,35 @@
+process: brake_maintenance
+title: Проверка тормоза подъёма
+class: lift_brake
+create_roles: [mechanic]
+actions:
+  - {id: inspect, title: Измерить износ накладок}
+  - {id: repair, title: Записать износ после ремонта}
+states:
+  - {id: idle, title: Ожидание нового цикла, initial: true}
+  - {id: inspection, title: Осмотр тормоза, roles: [mechanic]}
+  - {id: repair_required, title: Ремонт тормоза, roles: [mechanic]}
+  - {id: ready, title: Тормоз исправен}
+predicates:
+  - {id: reading_present, parameter: lining_wear, operator: filled}
+  - {id: reading_ok, parameter: lining_wear, operator: in_range}
+transitions:
+  - {from: idle, on_event: maintenance_opened, source: owner, to: inspection}
+  - from: inspection
+    action: inspect
+    to: ready
+    updates: [lining_wear]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - from: inspection
+    action: inspect
+    to: repair_required
+    updates: [lining_wear]
+    condition: [[reading_present, "not reading_ok"]]
+  - from: repair_required
+    action: repair
+    to: ready
+    updates: [lining_wear]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - {from: ready, on_event: maintenance_closed, source: owner, to: idle}
