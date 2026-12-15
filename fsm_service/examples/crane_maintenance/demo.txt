@@ -1,0 +1,52 @@
+## Подготовка экземпляров процессов
+start sokolov crane-3104
+start sokolov brake-t14
+start sokolov limiter-on07
+start sokolov crane-4189
+start sokolov brake-t29
+start sokolov limiter-on12
+start kuzmin crane-1052
+start kuzmin brake-t09
+start kuzmin limiter-on03
+
+## 16.02.2026 · мостовой кран 3104 · ТО-1
+{"type":"action","user":"sokolov","object":"crane-3104","action":"open","updates":{"operating_hours":6120,"rope_breaks":1},"metadata":{"journal_date":"2026-02-16","work_type":"ТО-1"}}
+{"type":"action","user":"sokolov","object":"brake-t14","action":"inspect","updates":{"lining_wear":22}}
+{"type":"action","user":"sokolov","object":"limiter-on07","action":"inspect","updates":{"trigger_error":2.1}}
+{"type":"action","user":"sokolov","object":"crane-3104","action":"handover","metadata":{"findings":"Неисправностей не выявлено: грузовой канат — 1 обрыв проволоки (допуск ≤ 4); тормоз подъёма № Т-14 (износ накладок 22%, норма ≤ 50%); ограничитель нагрузки ОНК-160М № ОН-07 (погрешность 2,1%, норма ≤ 5,0%)","measures":"Смазка редукторов, протяжка креплений"}}
+act volkov crane-3104 release
+
+## 08.05.2026 · автокран 4189 · СО и замена накладок
+{"type":"action","user":"sokolov","object":"crane-4189","action":"open","updates":{"operating_hours":2940,"rope_breaks":1},"metadata":{"journal_date":"2026-05-08","work_type":"Сезонное обслуживание (СО)"}}
+{"type":"action","user":"sokolov","object":"limiter-on12","action":"inspect","updates":{"trigger_error":2.8}}
+{"type":"action","user":"sokolov","object":"brake-t29","action":"inspect","updates":{"lining_wear":58}}
+# Попытка разрешить пуск до устранения дефекта и сдачи работы отклоняется.
+act volkov crane-4189 release
+{"type":"action","user":"sokolov","object":"brake-t29","action":"repair","updates":{"lining_wear":0}}
+{"type":"action","user":"sokolov","object":"crane-4189","action":"handover","metadata":{"findings":"Грузовой канат — 1 обрыв (допуск автокрана ≤ 3); ОНК-160С № ОН-12 (погрешность 2,8%) в норме; ослабло торможение лебёдки — тормоз подъёма № Т-29 (износ накладок 58% при норме ≤ 50%)","measures":"Заменены фрикционные накладки и отрегулирован тормоз лебёдки № Т-29 (износ 0%), проведено испытание контрольным грузом"}}
+act volkov crane-4189 release
+
+## 24.07.2026 · повторный цикл на 3104 · ТО-2 и тарировка ОНК
+{"type":"action","user":"sokolov","object":"crane-3104","action":"open","updates":{"operating_hours":6510,"rope_breaks":2},"metadata":{"journal_date":"2026-07-24","work_type":"ТО-2"}}
+{"type":"action","user":"sokolov","object":"brake-t14","action":"inspect","updates":{"lining_wear":34}}
+{"type":"action","user":"sokolov","object":"limiter-on07","action":"inspect","updates":{"trigger_error":7.2}}
+{"type":"action","user":"calibrator","object":"limiter-on07","action":"repair","updates":{"trigger_error":2.4}}
+{"type":"action","user":"sokolov","object":"crane-3104","action":"handover","metadata":{"findings":"Грузовой канат — 2 обрыва (допуск ≤ 4); тормоз подъёма № Т-14 (износ 34%) в норме; сбита настройка ограничителя ОНК-160М № ОН-07 — погрешность срабатывания 7,2% (выше 5,0%)","measures":"Наладчиком приборов безопасности выполнена тарировка ОНК-160М № ОН-07 контрольным грузом (погрешность 2,4%)"}}
+act volkov crane-3104 release
+
+## 15.09.2026 · козловой кран 1052 · неплановый ремонт каната
+{"type":"action","user":"kuzmin","object":"crane-1052","action":"open","updates":{"operating_hours":8300,"rope_breaks":6},"metadata":{"journal_date":"2026-09-15","work_type":"Неплановый ремонт"}}
+{"type":"action","user":"kuzmin","object":"brake-t09","action":"inspect","updates":{"lining_wear":25}}
+{"type":"action","user":"kuzmin","object":"limiter-on03","action":"inspect","updates":{"trigger_error":3.1}}
+# Оба узла готовы, но условие rope_ok ещё ложно.
+act kuzmin crane-1052 handover
+{"type":"action","user":"kuzmin","object":"crane-1052","action":"repair_rope","updates":{"rope_breaks":0}}
+{"type":"action","user":"kuzmin","object":"crane-1052","action":"handover","metadata":{"findings":"На грузовом канате обнаружено 6 обрывов проволок на шаге свивки (браковочная норма ≤ 4); тормоз № Т-09 (износ 25%) и ОНК-160М № ОН-03 (погрешность 3,1%) исправны","measures":"Заменён грузовой канат (0 обрывов), проведена запасовка и обкатка механизма подъёма"}}
+act volkov crane-1052 release
+
+## 19.11.2026 · повторный цикл на 4189 · ТО-2
+{"type":"action","user":"kuzmin","object":"crane-4189","action":"open","updates":{"operating_hours":3380,"rope_breaks":1},"metadata":{"journal_date":"2026-11-19","work_type":"ТО-2"}}
+{"type":"action","user":"kuzmin","object":"brake-t29","action":"inspect","updates":{"lining_wear":15}}
+{"type":"action","user":"kuzmin","object":"limiter-on12","action":"inspect","updates":{"trigger_error":3.0}}
+{"type":"action","user":"kuzmin","object":"crane-4189","action":"handover","metadata":{"findings":"Неисправностей не выявлено: грузовой канат — 1 обрыв (допуск ≤ 3); тормоз лебёдки № Т-29 (износ 15%); ОНК-160С № ОН-12 (погрешность 3,0%)","measures":"Замена рабочей жидкости гидросистемы и фильтроэлементов"}}
+act volkov crane-4189 release
