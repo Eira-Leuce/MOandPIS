@@ -1,7 +1,7 @@
 [project]
 name = "fsm-service"
-version = "0.1.0"
-description = "Сервис — конечный автомат с очередью сообщений (МОиПИС, задание 3-1-1)"
+version = "0.3.2"
+description = "Сервис исполнения взаимодействующих процессов (МОиПИС, задание 3.2)"
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6"]
 
