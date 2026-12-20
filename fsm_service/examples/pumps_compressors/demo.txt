@@ -1,0 +1,52 @@
+## ООО «ГазТрансСервис», насосно-компрессорное отделение ГНС
+start morozov Н-1
+start ilyin ЭД-41
+start morozov ПУ-01
+start morozov К-2
+start ilyin ЭД-55
+start morozov ПУ-08
+start morozov Н-3
+start ilyin ЭД-62
+start morozov ПУ-14
+
+## 1. 2026-02-12 • Н-1 • Техническое обслуживание (ТО-1)
+{"type": "action", "user": "morozov", "object": "Н-1", "action": "open", "updates": {"temperature": 42}, "metadata": {"row": 1, "work": "Техническое обслуживание (ТО-1)", "planned": "2026-02-12", "actual": "2026-02-12", "point": "корпус"}}
+{"type": "action", "user": "ilyin", "object": "ЭД-41", "action": "inspect", "updates": {"insulation": 28}}
+{"type": "action", "user": "morozov", "object": "ПУ-01", "action": "inspect", "updates": {"vibration": 2.3}}
+{"type": "action", "user": "morozov", "object": "Н-1", "action": "handover", "metadata": {"defects": "Дефектов не выявлено", "resolved": null, "executors": ["morozov"]}}
+act egorov Н-1 release
+
+## 2. 2026-04-19 • К-2 • Текущий ремонт
+{"type": "action", "user": "morozov", "object": "К-2", "action": "open", "updates": {"temperature": 64}, "metadata": {"row": 2, "work": "Текущий ремонт", "planned": "2026-04-18", "actual": "2026-04-19", "point": "ступень сжатия"}}
+{"type": "action", "user": "ilyin", "object": "ЭД-55", "action": "inspect", "updates": {"insulation": 2.1}}
+{"type": "action", "user": "morozov", "object": "ПУ-08", "action": "inspect", "updates": {"vibration": 3.2}}
+# Ожидаемый отказ — электродвигатель ещё не готов
+act morozov К-2 handover
+{"type": "action", "user": "ilyin", "object": "ЭД-55", "action": "repair", "updates": {"insulation": 18.5}, "metadata": {"date": "2026-04-21", "measures": "Сушка и пропитка обмотки ЭД-55"}}
+{"type": "action", "user": "morozov", "object": "К-2", "action": "handover", "metadata": {"defects": "Падение сопротивления изоляции статора ЭД-55", "resolved": "2026-04-21", "executors": ["morozov", "ilyin"]}}
+act egorov К-2 release
+
+## 3. 2026-07-05 • Н-3 • Техническое обслуживание (ТО-2)
+{"type": "action", "user": "morozov", "object": "Н-3", "action": "open", "updates": {"temperature": 38}, "metadata": {"row": 3, "work": "Техническое обслуживание (ТО-2)", "planned": "2026-07-05", "actual": "2026-07-05", "point": "корпус"}}
+{"type": "action", "user": "ilyin", "object": "ЭД-62", "action": "inspect", "updates": {"insulation": 35}}
+{"type": "action", "user": "morozov", "object": "ПУ-14", "action": "inspect", "updates": {"vibration": 1.9}}
+{"type": "action", "user": "morozov", "object": "Н-3", "action": "handover", "metadata": {"defects": "Дефектов не выявлено", "resolved": null, "executors": ["morozov"]}}
+act egorov Н-3 release
+
+## 4. 2026-10-09 • Н-1 • Внеплановый ремонт
+{"type": "action", "user": "morozov", "object": "Н-1", "action": "open", "updates": {"temperature": 64}, "metadata": {"row": 4, "work": "Внеплановый ремонт", "planned": "2026-10-09", "actual": "2026-10-09", "point": "корпус"}}
+{"type": "action", "user": "ilyin", "object": "ЭД-41", "action": "inspect", "updates": {"insulation": 24}}
+{"type": "action", "user": "morozov", "object": "ПУ-01", "action": "inspect", "updates": {"vibration": 6.4}}
+{"type": "action", "user": "morozov", "object": "ПУ-01", "action": "repair", "updates": {"vibration": 2.1}, "metadata": {"date": "2026-10-11", "measures": "Замена подшипников ПУ-01, центровка валов"}}
+# Ожидаемый отказ — оба узла готовы, но прежний замер 64 °C выше допуска насоса
+act morozov Н-1 handover
+{"type": "action", "user": "morozov", "object": "Н-1", "action": "recheck", "updates": {"temperature": 44}, "metadata": {"date": "2026-10-11"}}
+{"type": "action", "user": "morozov", "object": "Н-1", "action": "handover", "metadata": {"defects": "Перегрев корпуса и повышенная вибрация ПУ-01", "resolved": "2026-10-11", "executors": ["morozov"]}}
+act egorov Н-1 release
+
+## 5. 2026-11-20 • К-2 • Техническое обслуживание (ТО-1)
+{"type": "action", "user": "morozov", "object": "К-2", "action": "open", "updates": {"temperature": 61}, "metadata": {"row": 5, "work": "Техническое обслуживание (ТО-1)", "planned": "2026-11-20", "actual": "2026-11-20", "point": "корпус"}}
+{"type": "action", "user": "ilyin", "object": "ЭД-55", "action": "inspect", "updates": {"insulation": 17.0}}
+{"type": "action", "user": "morozov", "object": "ПУ-08", "action": "inspect", "updates": {"vibration": 3.4}}
+{"type": "action", "user": "morozov", "object": "К-2", "action": "handover", "metadata": {"defects": "Дефектов не выявлено", "resolved": null, "executors": ["morozov"]}}
+act egorov К-2 release

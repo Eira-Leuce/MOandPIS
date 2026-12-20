@@ -1,0 +1,28 @@
+classes:
+  - id: unit
+    title: Насосно-компрессорный агрегат СУГ
+    parameters:
+      - {id: model, title: Марка и тип, type: string}
+      - {id: year, title: Год изготовления, type: integer}
+      - {id: serial, title: Заводской номер, type: string}
+      - {id: temperature, title: Температура (°C), type: decimal}
+      - {id: motor, title: Приводной электродвигатель, type: motor, quantity_min: 1, quantity_max: 1, strict: true, owner_link: owner}
+      - {id: bearing, title: Подшипниковый узел, type: bearing, quantity_min: 1, quantity_max: 1, strict: true, owner_link: owner}
+  - id: pump
+    parent: unit
+    title: Насос жидкой фазы СУГ
+    parameters:
+      - {id: temperature, title: Температура корпуса (°C), type: decimal, max: 60}
+  - id: compressor
+    parent: unit
+    title: Компрессор паровой фазы СУГ
+    parameters:
+      - {id: temperature, title: Температура компрессора (°C), type: decimal, max: 80}
+  - id: motor
+    title: Приводной электродвигатель
+    parameters:
+      - {id: insulation, title: Сопротивление изоляции обмоток (МОм), type: decimal, min: 5.0}
+  - id: bearing
+    title: Подшипниковый узел вала
+    parameters:
+      - {id: vibration, title: СКЗ виброскорости (мм/с), type: decimal, min: 0, max: 4.5}

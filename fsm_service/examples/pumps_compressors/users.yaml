@@ -1,0 +1,8 @@
+roles:
+  - {id: fitter, title: Слесарь-ремонтник}
+  - {id: electrician, title: Электромонтёр}
+  - {id: inspector, title: Старший механик}
+users:
+  - {id: morozov, name: Морозов А. П., roles: [fitter]}
+  - {id: ilyin, name: Ильин Д. В., roles: [electrician]}
+  - {id: egorov, name: Егоров К. Л., roles: [inspector]}

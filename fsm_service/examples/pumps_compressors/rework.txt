@@ -1,0 +1,22 @@
+## Дополнительный сценарий вне пяти записей формы
+start morozov Н-1
+start ilyin ЭД-41
+start morozov ПУ-01
+
+## При неисправности агрегат автоматически уходит в ремонт
+{"type":"action","user":"morozov","object":"ПУ-01","action":"report_fault","updates":{"vibration":6.4}}
+{"type":"action","user":"ilyin","object":"ЭД-41","action":"inspect","updates":{"insulation":24}}
+{"type":"action","user":"morozov","object":"ПУ-01","action":"repair","updates":{"vibration":2.1}}
+{"type":"action","user":"morozov","object":"Н-1","action":"recheck","updates":{"temperature":44}}
+act morozov Н-1 handover
+
+## Старший механик возвращает работу на повторную проверку
+{"type":"action","user":"egorov","object":"Н-1","action":"return_for_rework","metadata":{"reason":"Повторить измерения после центровки"}}
+{"type":"action","user":"morozov","object":"ПУ-01","action":"inspect","updates":{"vibration":2.0}}
+{"type":"action","user":"ilyin","object":"ЭД-41","action":"inspect","updates":{"insulation":25}}
+# Ожидаемые отказы при попытке сдачи без нового замера и при перегреве
+act morozov Н-1 handover
+{"type":"action","user":"morozov","object":"Н-1","action":"recheck","updates":{"temperature":64}}
+{"type":"action","user":"morozov","object":"Н-1","action":"recheck","updates":{"temperature":43}}
+act morozov Н-1 handover
+act egorov Н-1 release

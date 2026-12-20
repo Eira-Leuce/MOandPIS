@@ -1,0 +1,50 @@
+process: unit_service
+title: ТО и ремонт агрегата СУГ
+class: unit
+applies_to_subclasses: true
+create_roles: [fitter]
+actions:
+  - {id: open, title: Открыть цикл и записать температуру}
+  - {id: recheck, title: Проверить температуру после устранения перегрева}
+  - {id: handover, title: Сдать работу}
+  - {id: release, title: Принять агрегат в эксплуатацию}
+  - {id: return_for_rework, title: Вернуть на доработку}
+states:
+  - {id: revising, title: Повторная проверка узлов, roles: [fitter]}
+  - {id: awaiting_measurement, title: Нужен свежий замер температуры, roles: [fitter]}
+  - {id: operating, title: В эксплуатации, initial: true, roles: [fitter]}
+  - {id: servicing, title: Обслуживание узлов, roles: [fitter]}
+  - {id: checked, title: Оба узла исправны, roles: [fitter]}
+  - {id: awaiting_acceptance, title: Ожидание приёмки, roles: [inspector]}
+predicates:
+  - {id: measured, parameter: temperature, operator: filled}
+  - {id: temperature_ok, parameter: temperature, operator: in_range}
+  - {id: has_motor, parameter: motor, operator: in_range}
+  - {id: has_bearing, parameter: bearing, operator: in_range}
+  - {id: idle_nodes, process: components, field: state, operator: "=", value: idle, aggregate: all}
+  - {id: ready_nodes, process: components, field: state, operator: "=", value: ready, aggregate: all}
+transitions:
+  - from: operating
+    on_event: node_fault
+    source: components
+    to: revising
+    emit: &repeat [{event: rework, to: components}]
+  - {from: awaiting_acceptance, action: return_for_rework, to: revising, emit: *repeat}
+  - {from: revising, on_event: component_ready, source: components, to: revising, condition: [["not ready_nodes"]]}
+  - {from: revising, on_event: component_ready, source: components, to: awaiting_measurement, condition: [[ready_nodes]]}
+  - {from: awaiting_measurement, action: recheck, to: checked, updates: [temperature], condition: [[temperature_ok]]}
+  - from: operating
+    action: open
+    to: servicing
+    updates: [temperature]
+    condition: [[measured, has_motor, has_bearing, idle_nodes]]
+    emit: [{event: maintenance_opened, to: components}]
+  - {from: servicing, on_event: component_ready, source: components, to: servicing, condition: [["not ready_nodes"]]}
+  - {from: servicing, on_event: component_ready, source: components, to: checked, condition: [[ready_nodes]]}
+  - {from: checked, action: recheck, to: checked, updates: [temperature], condition: [[temperature_ok]]}
+  - {from: checked, action: handover, to: awaiting_acceptance, condition: [[temperature_ok, ready_nodes]]}
+  - from: awaiting_acceptance
+    action: release
+    to: operating
+    condition: [[temperature_ok, ready_nodes]]
+    emit: [{event: maintenance_closed, to: components}]

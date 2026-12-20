@@ -1,65 +1,33 @@
-"""Команды и журнал (разделы 2.3, 2.4, 5.5, 5.6 задания).
-
-Команда — запрос с параметрами (паттерн Command): Start запускает процесс над
-объектом, Action выполняет действие. Названия действий — данные Action, а не
-отдельные классы. ProcessService разбирает сообщение, исполняет команду через
-ProcessEngine и в одной точке пишет результат каждой команды в журнал —
-успех, отказ и ошибку, включая некорректную команду.
-
-Журнал — интерфейс AuditLog; JsonLinesLog пишет JSONL (одна запись — одна
-строка JSON), MemoryLog хранит записи в памяти для тестов. Журнал передаётся
-сервису через конструктор (внедрение зависимости).
-
-Запись журнала команды:
-    {"id": 1, "kind": "command", "time": ..., "command": {...}, "user": ..., "object": ...,
-     "state_before": ..., "state_after": ..., "result": "accepted|rejected|error",
-     "reason": ...}
-
-Действие может передать новые измерения в updates и данные для журнала в metadata.
-Запись содержит metadata, когда они переданы, и changes с фактически изменёнными
-значениями, когда действие применило замеры.
-
-Запись журнала об обработке события (задание 3-1-2) — отдельная от команды, по одной на
-каждую попытку доставки, включая отказ и ошибку:
-    {"id": 2, "kind": "event", "caused_by": 1, "time": ..., "event": "customer_changed",
-     "source": "company-1", "target": "order-1", "state_before": ..., "state_after": ...,
-     "result": "accepted|rejected|error", "reason": ...}
-id — сквозной номер записи; caused_by — id записи команды или события, породившей это
-событие, поэтому по журналу видна вся цепочка. Успех источника и отказ получателя — две
-разные записи.
+"""Команды Start и Action исполняются через ProcessEngine.
+Сервис записывает каждую попытку, включая ошибки разбора и доставки.
+Сквозные id и caused_by связывают команду со всей цепочкой событий.
 """
-
 from __future__ import annotations
-
 import json
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
 from .engine import CommandResult, EventResult, ProcessEngine
 from .service import ERROR
 
-
 class CommandError(Exception):
     """Сообщение нельзя превратить в команду: неверный формат, нет обязательных полей."""
-
 
 class Command(ABC):
     @abstractmethod
     def execute(self, engine: ProcessEngine) -> CommandResult: ...
 
-
 @dataclass(frozen=True)
 class Start(Command):
     user: str
     object_id: str
-
     def execute(self, engine: ProcessEngine) -> CommandResult:
         return engine.start(self.user, self.object_id)
-
 
 @dataclass(frozen=True)
 class Action(Command):
@@ -68,21 +36,17 @@ class Action(Command):
     action: str
     updates: dict[str, Any] | None = None
     metadata: dict[str, Any] | None = None
-
     def execute(self, engine: ProcessEngine) -> CommandResult:
         if self.updates is not None:
             return engine.act(self.user, self.object_id, self.action, updates=self.updates)
         return engine.act(self.user, self.object_id, self.action)
 
-
 _FIELDS = {"start": ("user", "object"), "action": ("user", "object", "action")}
-
 
 def _json_scalar(value: Any) -> bool:
     if isinstance(value, float):
         return math.isfinite(value)
     return value is None or isinstance(value, (str, int))
-
 
 def _json_value(value: Any) -> bool:
     if isinstance(value, dict):
@@ -91,24 +55,19 @@ def _json_value(value: Any) -> bool:
         return all(_json_value(item) for item in value)
     return _json_scalar(value)
 
-
 def _action_payload(message: dict[str, Any], field: str) -> dict[str, Any] | None:
     if field not in message:
         return None
     value = message[field]
-    valid_value = _json_scalar if field == "updates" else _json_value
+    check = _json_scalar if field == "updates" else _json_value
     try:
-        valid = isinstance(value, dict) and all(
-            isinstance(key, str) and key and valid_value(item)
-            for key, item in value.items()
-        )
+        valid = isinstance(value, dict) and all(isinstance(k, str) and k and check(v) for k, v in value.items())
     except RecursionError:
         valid = False
     if not valid:
         expected = "скалярными значениями JSON" if field == "updates" else "значениями JSON"
         raise CommandError(f"{field}: ожидается объект с непустыми строковыми ключами и {expected}")
     return value
-
 
 def parse_command(message: Any) -> Command:
     """Сообщение (dict или JSON-строка) → команда. Ошибка формата — CommandError."""
@@ -125,10 +84,8 @@ def parse_command(message: Any) -> Command:
     missing = [f for f in _FIELDS[kind] if not isinstance(message.get(f), str) or not message.get(f)]
     if missing:
         raise CommandError(f"в команде {kind} нет полей {missing}")
-    allowed = {"type", *_FIELDS[kind]}
-    if kind == "action":
-        allowed.update(("updates", "metadata"))
-    extra = sorted(set(message) - allowed, key=str)
+    optional = {"updates", "metadata"} if kind == "action" else set()
+    extra = sorted(message.keys() - {"type", *_FIELDS[kind]} - optional, key=str)
     if extra:
         raise CommandError(f"в команде {kind} лишние поля {extra}")
     if kind == "start":
@@ -136,13 +93,8 @@ def parse_command(message: Any) -> Command:
     return Action(message["user"], message["object"], message["action"],
                   _action_payload(message, "updates"), _action_payload(message, "metadata"))
 
-
-# --- журнал -------------------------------------------------------------------------------
-
-
 class AuditLog(Protocol):
     def write(self, entry: dict[str, Any]) -> None: ...
-
 
 class MemoryLog:
     def __init__(self) -> None:
@@ -151,10 +103,8 @@ class MemoryLog:
     def write(self, entry: dict[str, Any]) -> None:
         self.entries.append(entry)
 
-
 class JsonLinesLog:
     """JSONL: одна запись — одна строка. Поток открывает и закрывает вызывающий код."""
-
     def __init__(self, stream: TextIO) -> None:
         self.stream = stream
         self.last_id = 0
@@ -194,10 +144,8 @@ class JsonLinesLog:
     def close(self) -> None:
         self.stream.close()
 
-
 class TeeLog:
     """Писать в несколько журналов сразу (например, файл и память)."""
-
     def __init__(self, *logs: AuditLog) -> None:
         self.logs = logs
 
@@ -205,55 +153,28 @@ class TeeLog:
         for log in self.logs:
             log.write(entry)
 
-
-# --- сервис -------------------------------------------------------------------------------
-
-
 MAX_EVENT_DEPTH = 1000  # предел длины причинной цепочки, независимо от числа получателей
 
-
 class ProcessService:
-    """Принимает сообщения, исполняет команды и журналирует каждую.
-
-    После каждой команды, порождённой ею очереди событий доставляются до конца, до следующей
-    команды. Записи журнала об этих доставках — в last_events."""
-
+    """Перед следующей командой доставляет всю очередь. Итоги доставок доступны в last_events."""
     def __init__(self, engine: ProcessEngine, audit: AuditLog, *, last_id: int = 0) -> None:
-        self.engine = engine
-        self.audit = audit
-        self.last_events: list[dict[str, Any]] = []  # записи об обработке событий после последней команды
-        self._last_id = last_id
-
-    def _new_id(self) -> int:
-        self._last_id += 1
-        return self._last_id
+        self.engine, self.audit = engine, audit
+        self.last_events: list[dict[str, Any]] = []
+        self._ids = count(last_id + 1)
 
     def send(self, message: Any) -> dict[str, Any]:
         """Обработать сообщение и вернуть запись журнала команды (она же — ответ вызывающему)."""
-        command_id = self._new_id()
-        logged_command = _as_logged(message)
+        command_id = next(self._ids)
+        logged_command, user, obj = _snapshot(message)
         command = None
         try:
             command = parse_command(message)
-        except CommandError as exc:
-            result = CommandResult(ERROR, *_who(message), None, None, str(exc))
-        else:
-            try:
-                result = command.execute(self.engine)
-            except Exception as exc:  # непредвиденная ошибка — тоже в журнал
-                result = CommandResult(ERROR, *_who(message), None, None, f"внутренняя ошибка: {exc}")
-        entry = {
-            "id": command_id,
-            "kind": "command",
-            "time": datetime.now().isoformat(timespec="seconds"),
-            "command": logged_command,
-            "user": result.user,
-            "object": result.object,
-            "state_before": result.state_before,
-            "state_after": result.state_after,
-            "result": result.status,
-            "reason": result.reason,
-        }
+            result = command.execute(self.engine)
+        except Exception as exc:
+            reason = str(exc) if command is None and isinstance(exc, CommandError) else f"внутренняя ошибка: {exc}"
+            result = CommandResult(ERROR, user, obj, None, None, reason)
+        entry = self._entry(command_id, "command", result, command=logged_command,
+                            user=result.user, object=result.object)
         if isinstance(command, Action) and command.metadata is not None:
             entry["metadata"] = logged_command["metadata"]
         if result.changes:
@@ -267,7 +188,7 @@ class ProcessService:
         """Доставить очередь событий в порядке создания; каждая попытка — своя запись журнала."""
         entries: list[dict[str, Any]] = []
         while (event := self.engine.next_event()) is not None:
-            event_id = self._new_id()
+            event_id = next(self._ids)
             if event.depth > MAX_EVENT_DEPTH:
                 receiver = self.engine.process(event.target)
                 state = receiver.state if receiver is not None else None
@@ -279,44 +200,28 @@ class ProcessService:
                 except Exception as exc:
                     result = EventResult(ERROR, event.event, event.source, event.target, None, None,
                                          f"внутренняя ошибка: {exc}")
-            entries.append(self._write_event(event_id, event.caused_by, result))
+            entry = self._entry(event_id, "event", result, caused_by=event.caused_by,
+                                event=result.event or None, source=result.source or None, target=result.target or None)
+            self.audit.write(entry)
+            entries.append(entry)
         return entries
 
-    def _write_event(self, event_id: int, caused_by: int | None, result: EventResult) -> dict[str, Any]:
-        entry = {
-            "id": event_id,
-            "kind": "event",
-            "caused_by": caused_by,
-            "time": datetime.now().isoformat(timespec="seconds"),
-            "event": result.event or None,
-            "source": result.source or None,
-            "target": result.target or None,
-            "state_before": result.state_before,
-            "state_after": result.state_after,
-            "result": result.status,
-            "reason": result.reason,
-        }
-        self.audit.write(entry)
-        return entry
+    @staticmethod
+    def _entry(number, kind, outcome, **fields):
+        return dict(id=number, kind=kind, time=datetime.now().isoformat(timespec="seconds"), **fields,
+                    state_before=outcome.state_before, state_after=outcome.state_after,
+                    result=outcome.status, reason=outcome.reason)
 
-
-def _as_logged(message: Any) -> Any:
-    """Снимок входа. Некорректный для JSON ввод сохраняется текстом."""
+def _snapshot(message):
+    """Фиксируем вход до выполнения. Даже при ошибке сохраняем доступные идентификаторы."""
     try:
         decoded = json.loads(message) if isinstance(message, str) else message
-        return json.loads(json.dumps(decoded, ensure_ascii=False, allow_nan=False))
+    except (ValueError, RecursionError):
+        return message, None, None
+    data = decoded if isinstance(decoded, dict) else {}
+    user, obj = data.get("user"), data.get("object")
+    try:
+        logged = json.loads(json.dumps(decoded, ensure_ascii=False, allow_nan=False))
     except (TypeError, ValueError, RecursionError):
-        return message if isinstance(message, str) else repr(message)
-
-
-def _who(message: Any) -> tuple[str | None, str | None]:
-    """Пользователь и объект из сообщения — если их удаётся определить."""
-    if isinstance(message, str):
-        try:
-            message = json.loads(message)
-        except (ValueError, RecursionError):
-            return None, None
-    if not isinstance(message, dict):
-        return None, None
-    user, obj = message.get("user"), message.get("object")
-    return (user if isinstance(user, str) else None), (obj if isinstance(obj, str) else None)
+        logged = message if isinstance(message, str) else repr(message)
+    return logged, user if isinstance(user, str) else None, obj if isinstance(obj, str) else None

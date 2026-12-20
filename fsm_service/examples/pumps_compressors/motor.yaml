@@ -1,0 +1,46 @@
+process: motor_service
+title: Проверка изоляции электродвигателя
+class: motor
+create_roles: [electrician]
+actions:
+  - {id: report_fault, title: Зарегистрировать неисправность в эксплуатации}
+  - {id: inspect, title: Записать замер}
+  - {id: repair, title: Подтвердить исправность после ремонта}
+states:
+  - {id: idle, title: Ожидание нового цикла, initial: true, roles: [electrician]}
+  - {id: inspection, title: Осмотр узла, roles: [electrician]}
+  - {id: repair_required, title: Ремонт узла, roles: [electrician]}
+  - {id: ready, title: Узел исправен}
+predicates:
+  - {id: operating_owner, process: owner, field: state, operator: "=", value: operating, aggregate: all}
+  - {id: reading_present, parameter: insulation, operator: filled}
+  - {id: reading_ok, parameter: insulation, operator: in_range}
+transitions:
+  - from: idle
+    action: report_fault
+    to: repair_required
+    updates: [insulation]
+    condition: [[operating_owner, reading_present, "not reading_ok"]]
+    emit: [{event: node_fault, to: owner}]
+  - {from: idle, on_event: rework, source: owner, to: inspection}
+  - {from: ready, on_event: rework, source: owner, to: inspection}
+  - {from: repair_required, on_event: rework, source: owner, to: repair_required}
+  - {from: idle, on_event: maintenance_opened, source: owner, to: inspection}
+  - from: inspection
+    action: inspect
+    to: ready
+    updates: [insulation]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - from: inspection
+    action: inspect
+    to: repair_required
+    updates: [insulation]
+    condition: [[reading_present, "not reading_ok"]]
+  - from: repair_required
+    action: repair
+    to: ready
+    updates: [insulation]
+    condition: [[reading_ok]]
+    emit: [{event: component_ready, to: owner}]
+  - {from: ready, on_event: maintenance_closed, source: owner, to: idle}

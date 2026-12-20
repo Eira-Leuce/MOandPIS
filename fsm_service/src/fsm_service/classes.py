@@ -1,42 +1,22 @@
-"""Классы объектов: описание типов данными (паттерн Type Object, раздел 5.1 задания).
-
-Класс: идентификатор, название, необязательный родитель, параметры.
-Параметр: идентификатор, название, тип и ограничения:
-  * скалярный — тип integer, decimal или string; у числового необязательные
-    min и max; необязательное значение по умолчанию default;
-  * состав — тип равен идентификатору класса объектов: значение — список
-    идентификаторов объектов этого класса (или его подклассов);
-    необязательные границы количества quantity_min и quantity_max.
-
-Наследование: у класса не более одного родителя; подкласс получает параметры
-родителя, может добавлять новые и полностью заменять описание параметра с тем
-же идентификатором, сохраняя тип. Наследование реализовано над данными, а не
-через подклассы языка программирования.
-"""
-
+"""Классы и наследование. Подкласс может менять ограничения параметра, сохраняя тип."""
 from __future__ import annotations
-
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from numbers import Real
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-import yaml
-
+from .validation import require, read_yaml, identified
 from .errors import ConfigurationError
 
-SCALAR_TYPES = frozenset({"integer", "decimal", "string"})
-
+_TYPES = {"integer": int, "decimal": Real, "string": str}
+SCALAR_TYPES = frozenset(_TYPES)
 
 class _Missing:
     """Маркер «значение по умолчанию не задано» (в отличие от default: null)."""
-
     def __repr__(self) -> str:
         return "MISSING"
 
-
 MISSING: Any = _Missing()
-
 
 def matches_type(value: Any, type_name: str) -> bool:
     """None (незаданное значение) допустим для любого скалярного типа."""
@@ -44,18 +24,12 @@ def matches_type(value: Any, type_name: str) -> bool:
         return True
     if isinstance(value, bool):  # bool в Python — подкласс int, но числом не считаем
         return False
-    if type_name == "integer":
-        return isinstance(value, int)
-    if type_name == "decimal":
-        return isinstance(value, Real)
-    if type_name == "string":
-        return isinstance(value, str)
-    raise ValueError(f"неизвестный тип параметра {type_name!r}")
-
+    if type_name not in _TYPES:
+        raise ValueError(f"неизвестный тип параметра {type_name!r}")
+    return isinstance(value, _TYPES[type_name])
 
 def _is_number(x: Any) -> bool:
     return isinstance(x, Real) and not isinstance(x, bool)
-
 
 @dataclass(frozen=True)
 class ParameterDef:
@@ -67,6 +41,8 @@ class ParameterDef:
     default: Any = MISSING
     quantity_min: int | None = None
     quantity_max: int | None = None
+    strict: bool = False
+    owner_link: str | None = None
 
     @property
     def is_composition(self) -> bool:
@@ -78,40 +54,31 @@ class ParameterDef:
 
     def bounds(self) -> tuple[Real | None, Real | None]:
         """Диапазон для in_range: min–max у числа, quantity_min–quantity_max у состава."""
-        if self.is_composition:
-            return self.quantity_min, self.quantity_max
-        return self.min, self.max
+        return (self.quantity_min, self.quantity_max) if self.is_composition else (self.min, self.max)
 
     def __post_init__(self) -> None:
         where = f"параметр {self.id!r}"
+        require(type(self.strict) is bool, f"{where}: strict должен быть логическим")
+        require(not self.strict or self.is_composition, f"{where}: strict допустим только для состава")
+        if self.owner_link is not None:
+            require(self.strict and isinstance(self.owner_link, str) and self.owner_link.strip(),
+                    f"{where}: owner_link требует строгого состава и непустого имени")
+        low, high = self.bounds()
         if self.is_composition:
-            if self.min is not None or self.max is not None:
-                raise ConfigurationError(f"{where}: у состава границы количества — quantity_min/quantity_max")
-            if self.has_default:
-                raise ConfigurationError(f"{where}: у состава нет значения по умолчанию (пропущенный — пустой список)")
-            for name in ("quantity_min", "quantity_max"):
-                value = getattr(self, name)
-                if value is not None and (not isinstance(value, int) or isinstance(value, bool) or value < 0):
-                    raise ConfigurationError(f"{where}: {name} должен быть неотрицательным целым")
-            low, high = self.quantity_min, self.quantity_max
+            require(self.min is None and self.max is None, f"{where}: у состава границы — quantity_min/quantity_max")
+            require(not self.has_default, f"{where}: у состава нет значения по умолчанию")
+            for name, value in (("quantity_min", low), ("quantity_max", high)):
+                if value is not None:
+                    require(matches_type(value, "integer") and value >= 0, f"{where}: {name} должен быть неотрицательным целым")
         else:
-            if self.quantity_min is not None or self.quantity_max is not None:
-                raise ConfigurationError(f"{where}: quantity_min/quantity_max допустимы только у состава")
-            numeric = self.type in ("integer", "decimal")
-            for name in ("min", "max"):
-                value = getattr(self, name)
-                if value is None:
-                    continue
-                if not numeric:
-                    raise ConfigurationError(f"{where}: {name} допустим только у числового параметра")
-                if not _is_number(value):
-                    raise ConfigurationError(f"{where}: {name} должен быть числом")
-            if self.has_default and not matches_type(self.default, self.type):
-                raise ConfigurationError(f"{where}: default {self.default!r} не соответствует типу {self.type}")
-            low, high = self.min, self.max
-        if low is not None and high is not None and low > high:
-            raise ConfigurationError(f"{where}: нижняя граница больше верхней")
-
+            require(self.quantity_min is None and self.quantity_max is None, f"{where}: quantity_min/max только у состава")
+            for name, value in (("min", low), ("max", high)):
+                if value is not None:
+                    require(self.type != "string", f"{where}: {name} допустим только у числового параметра")
+                    require(_is_number(value), f"{where}: {name} должен быть числом")
+            if self.has_default:
+                require(matches_type(self.default, self.type), f"{where}: default не соответствует типу {self.type}")
+        require(low is None or high is None or low <= high, f"{where}: нижняя граница больше верхней")
 
 @dataclass(frozen=True)
 class ObjectClass:
@@ -120,45 +87,32 @@ class ObjectClass:
     parent: str | None = None
     own_parameters: tuple[ParameterDef, ...] = ()
 
-
 class ClassRegistry:
     """Описания классов объектов; объединяет параметры с учётом родителей."""
-
     def __init__(self) -> None:
         self._classes: dict[str, ObjectClass] = {}
+        self._parameters: dict[str, dict[str, ParameterDef]] = {}
 
-    def add_class(
-        self,
-        class_id: str,
-        title: str = "",
-        parent: str | None = None,
-        parameters: Iterable[ParameterDef] = (),
-    ) -> ObjectClass:
-        if not class_id:
-            raise ConfigurationError("идентификатор класса не может быть пустым")
-        if class_id in SCALAR_TYPES:
-            raise ConfigurationError(f"имя класса {class_id!r} совпадает с именем скалярного типа")
-        if class_id in self._classes:
-            raise ConfigurationError(f"класс {class_id!r} уже существует")
+    def add_class(self, class_id: str, title: str = "", parent: str | None = None,
+                  parameters: Iterable[ParameterDef] = ()) -> ObjectClass:
+        require(class_id, "идентификатор класса не может быть пустым")
+        require(class_id not in SCALAR_TYPES, f"имя класса {class_id!r} совпадает с именем скалярного типа")
+        require(class_id not in self._classes, f"класс {class_id!r} уже существует")
         if parent is not None and parent not in self._classes:
             raise ConfigurationError(f"класс {class_id!r}: неизвестный родитель {parent!r}")
         parameters = tuple(parameters)
-        seen: set[str] = set()
-        inherited = self.parameters(parent) if parent else {}
+        own = {}
+        inherited = self._parameters[parent] if parent else {}
         for p in parameters:
-            if "." in p.id:
-                raise ConfigurationError(f"класс {class_id!r}: точка в имени параметра {p.id!r} зарезервирована для путей")
-            if p.id in seen:
-                raise ConfigurationError(f"класс {class_id!r}: параметр {p.id!r} описан дважды")
-            seen.add(p.id)
+            require('.' not in p.id, f"класс {class_id!r}: точка в имени параметра {p.id!r} зарезервирована для путей")
+            require(p.id not in own, f"класс {class_id!r}: параметр {p.id!r} описан дважды")
+            own[p.id] = p
             base = inherited.get(p.id)
             if base is not None and base.type != p.type:
-                raise ConfigurationError(
-                    f"класс {class_id!r}: переопределённый параметр {p.id!r} меняет тип "
-                    f"{base.type} → {p.type} (тип менять нельзя)"
-                )
+                raise ConfigurationError(f"класс {class_id!r}: параметр {p.id!r} меняет тип {base.type} → {p.type}")
         cls = ObjectClass(class_id, title, parent, parameters)
         self._classes[class_id] = cls
+        self._parameters[class_id] = inherited | own
         return cls
 
     def check_composition_types(self) -> None:
@@ -166,15 +120,11 @@ class ClassRegistry:
         for cls in self._classes.values():
             for p in cls.own_parameters:
                 if p.is_composition and p.type not in self._classes:
-                    raise ConfigurationError(
-                        f"класс {cls.id!r}, параметр {p.id!r}: тип {p.type!r} — не скалярный тип и не класс"
-                    )
+                    raise ConfigurationError(f"класс {cls.id!r}, {p.id!r}: тип {p.type!r} — не скалярный тип и не класс")
 
     def get(self, class_id: str) -> ObjectClass:
-        try:
-            return self._classes[class_id]
-        except KeyError:
-            raise ConfigurationError(f"неизвестный класс {class_id!r}") from None
+        require(class_id in self, f"неизвестный класс {class_id!r}")
+        return self._classes[class_id]
 
     def __contains__(self, class_id: object) -> bool:
         return class_id in self._classes
@@ -186,46 +136,34 @@ class ClassRegistry:
     def lineage(self, class_id: str) -> list[str]:
         """Класс и его предки, от самого класса к корню."""
         result = []
-        current: str | None = class_id
-        while current is not None:
-            result.append(current)
-            current = self.get(current).parent
+        while class_id is not None:
+            result.append(class_id)
+            class_id = self.get(class_id).parent
         return result
 
     def is_subclass(self, class_id: str, ancestor: str) -> bool:
         """class_id совпадает с ancestor или является его потомком."""
         return ancestor in self.lineage(class_id)
 
+    def parameter(self, class_id: str, name: str) -> ParameterDef | None:
+        return self._parameters[self.get(class_id).id].get(name)
+
     def parameters(self, class_id: str) -> dict[str, ParameterDef]:
         """Параметры класса с учётом наследования: подкласс заменяет одноимённые."""
-        result: dict[str, ParameterDef] = {}
-        for cid in reversed(self.lineage(class_id)):
-            for p in self.get(cid).own_parameters:
-                result[p.id] = p
-        return result
-
+        return self._parameters[self.get(class_id).id].copy()
 
 def parse_parameter(data: Mapping[str, Any]) -> ParameterDef:
     if "id" not in data or "type" not in data:
         raise ConfigurationError(f"у параметра должны быть id и type: {dict(data)}")
-    return ParameterDef(
-        data["id"], data.get("title", data["id"]), data["type"],
-        data.get("min"), data.get("max"),
-        data["default"] if "default" in data else MISSING,
-        data.get("quantity_min"), data.get("quantity_max"),
-    )
-
+    values = {"title": data["id"], **data}
+    return ParameterDef(**{f.name: values[f.name] for f in fields(ParameterDef) if f.name in values})
 
 def load_classes(data: Mapping[str, Any] | Iterable[Mapping[str, Any]]) -> ClassRegistry:
     """Принимает {"classes": [...]} или сам список. Порядок в списке не важен:
     родители добавляются раньше потомков автоматически."""
     items = list(data.get("classes") or []) if isinstance(data, Mapping) else list(data)
-    for c in items:
-        if "id" not in c:
-            raise ConfigurationError(f"у класса нет id: {c}")
-    pending = {c["id"]: c for c in items}
-    if len(pending) != len(items):
-        raise ConfigurationError("в списке классов есть повторяющиеся id")
+    pending = {c["id"]: c for c in identified(items, "класса")}
+    require(len(pending) == len(items), "в списке классов есть повторяющиеся id")
     registry = ClassRegistry()
     while pending:
         ready = [c for c in pending.values() if c.get("parent") is None or c["parent"] in registry]
@@ -238,7 +176,5 @@ def load_classes(data: Mapping[str, Any] | Iterable[Mapping[str, Any]]) -> Class
     registry.check_composition_types()
     return registry
 
-
 def load_classes_yaml(path: str | Path) -> ClassRegistry:
-    with open(path, encoding="utf-8") as f:
-        return load_classes(yaml.safe_load(f))
+    return load_classes(read_yaml(path))

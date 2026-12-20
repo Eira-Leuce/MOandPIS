@@ -1,0 +1,19 @@
+objects:
+  - id: Н-1
+    class: pump
+    values: {model: Насос вихревой СУГ Corken FD-150, year: 2021, serial: НС-704, motor: [ЭД-41], bearing: [ПУ-01]}
+    links: &components {components: {from_composition: [motor, bearing]}}
+  - id: К-2
+    class: compressor
+    values: {model: Компрессор поршневой СУГ Corken 291, year: 2020, serial: КМ-319, motor: [ЭД-55], bearing: [ПУ-08]}
+    links: *components
+  - id: Н-3
+    class: pump
+    values: {model: Насос центробежный СУГ ЦНГ-70М-1, year: 2022, serial: НС-812, motor: [ЭД-62], bearing: [ПУ-14]}
+    links: *components
+  - {id: ЭД-41, class: motor}
+  - {id: ПУ-01, class: bearing}
+  - {id: ЭД-55, class: motor}
+  - {id: ПУ-08, class: bearing}
+  - {id: ЭД-62, class: motor}
+  - {id: ПУ-14, class: bearing}
